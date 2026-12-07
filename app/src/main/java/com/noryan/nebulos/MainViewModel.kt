@@ -64,8 +64,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Saved selected tab (0 = GAMES or a collection id); UI resolves it through [CollectionRules.resolveTab]. */
     val selectedTab = MutableStateFlow(prefs.selectedTab)
     /** "list" or "boxart" (Settings > VIEW). */
-    val viewMode = MutableStateFlow(prefs.viewMode)
-    fun setViewMode(m: String) { prefs.viewMode = m; viewMode.value = m }
+    /** Nebulos always opens in the Art view; List can be picked in Settings, for that visit only. */
+    val viewMode = MutableStateFlow("art")
+    fun setViewMode(m: String) { viewMode.value = m }
     /** The Settings screen replaces the games area while true. */
     val settingsOpen = MutableStateFlow(false)
     /** Shoulder-button presses for the game list's category tabs: (direction -1/+1, press count). The count keeps repeated presses distinct. */
@@ -86,6 +87,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** The pre-launch loading screen (heavy cores only): the game title, progress 0..1 and the steps so far; null when none is showing. */
     val launchProgress = MutableStateFlow<LaunchProgress?>(null)
     private var launchJob: Job? = null
+    /** Set while Accreator is syncing this device (it keeps a small marker file fresh): game name, number, total. Null = no sync. */
+    val syncInfo = MutableStateFlow<SyncInfo?>(null)
+    data class SyncInfo(val game: String, val n: Int, val total: Int)
+    private fun startSyncWatch() {
+        viewModelScope.launch {
+            var was = false
+            while (true) {
+                val info = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val f = File(getApplication<Application>().getExternalFilesDir(null), "syncing.json")
+                        if (!f.isFile || java.lang.System.currentTimeMillis() - f.lastModified() > 90_000) null
+                        else org.json.JSONObject(f.readText()).let { SyncInfo(it.optString("game"), it.optInt("n"), it.optInt("total")) }
+                    }.getOrNull()
+                }
+                if (info != syncInfo.value) syncInfo.value = info
+                if (was && info == null) rescan()      // the sync is over: read the new game list
+                was = info != null
+                kotlinx.coroutines.delay(1500)
+            }
+        }
+    }
     /** Back/B on the loading screen: stop preparing and do not start the game. */
     fun cancelLaunch() { launchJob?.cancel() }
     /** Quiet inline BIOS import results ("SWITCH KEYS: IMPORTED ...") and a one-line note for the BIOS search. */
@@ -115,7 +137,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     val cores: List<CoreDescriptor> get() = CoreRegistry.all()
 
-    init { if (accessGranted.value) begin() }
+    init { if (accessGranted.value) begin(); startSyncWatch() }
 
     /** Called on every resume: the All files switch is flipped in a system screen outside the app. */
     /** Called on every resume / new intent: report core processes that died without a clean Close Game. */
@@ -267,7 +289,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             saveStatus.value = "SEARCHING"
             // a computer-prepared library says where its saves go; nothing else is searched for
             if (PreparedLibrary.active(ctx)) {
-                val listed = withContext(Dispatchers.IO) { PreparedLibrary.load(ctx)?.saves?.let(::File)?.takeIf { SaveRoot.ensureLayout(it) } }
+                val listed = withContext(Dispatchers.IO) {
+                    PreparedLibrary.load(ctx)?.saves?.let(::File)?.also(::moveOldSavesTo)?.takeIf { SaveRoot.ensureLayout(it) }
+                }
                 saveOthers.value = emptyList()
                 if (listed != null) useSaveRoot(listed.path) else saveStatus.value = "WAITING FOR THE COMPUTER"
                 return@launch
@@ -275,8 +299,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val persisted = withContext(Dispatchers.IO) { SaveRoot.persisted(ctx)?.let(::File)?.takeIf { it.isDirectory }?.let(SaveDiscovery::describe) }
             val dec = withContext(Dispatchers.IO) { SaveDiscovery.decide(persisted, SaveDiscovery.search(roots())) }
             when (dec) {
-                is SaveDiscovery.Decision.Keep -> { saveOthers.value = dec.others; useSaveRoot(persisted!!.path) }
-                is SaveDiscovery.Decision.Use -> { saveOthers.value = dec.others; useSaveRoot(dec.candidate.path) }
+                is SaveDiscovery.Decision.Keep -> { saveOthers.value = dec.others; useSaveRoot(persisted!!.path, autoMove = true) }
+                is SaveDiscovery.Decision.Use -> { saveOthers.value = dec.others; useSaveRoot(dec.candidate.path, autoMove = true) }
                 is SaveDiscovery.Decision.Choose -> {
                     saveOthers.value = emptyList()
                     if (persisted != null) useSaveRoot(persisted.path) // keep working while the user decides
@@ -290,9 +314,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun createSaveRoot() {
         val ctx: Context = getApplication()
-        val rd = romDir.value ?: prefs.romDir
-        val target = rd?.let { File(it, SaveRoot.FOLDER_NAME) }
-        if (target != null && withContext(Dispatchers.IO) { SaveRoot.ensureLayout(target) }) useSaveRoot(target.path)
+        // the save folder sits at the top of the internal storage: /storage/emulated/0/_nebulos
+        val target = File(android.os.Environment.getExternalStorageDirectory(), SaveRoot.FOLDER_NAME)
+        if (withContext(Dispatchers.IO) { SaveRoot.ensureLayout(target) }) useSaveRoot(target.path)
         else useFallbackRoot("Could not create $target - using app storage until it can be created")
     }
 
@@ -305,9 +329,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         migrateSaves()
     }
 
-    private suspend fun useSaveRoot(path: String) {
+    /**
+     * The save folder an older build put inside the ROM folder (`/storage/emulated/0/_ROMS/_Nebulos`) moves to the top of the internal storage
+     * (`/storage/emulated/0/_nebulos`): one rename on the same volume, so it is instant. Only done automatically for the folder in use, never
+     * over an existing `_nebulos`, and never for a folder on an SD card or one the user picked by hand elsewhere (see [chooseSave]).
+     */
+    private fun moveToTop(dir: File): File {
+        val top = android.os.Environment.getExternalStorageDirectory()
+        if (!SaveDiscovery.isSaveFolderName(dir.name) || dir.parentFile == null || dir.parentFile == top) return dir
+        if (!dir.path.startsWith(top.path + "/") || !dir.isDirectory) return dir
+        val target = File(top, SaveRoot.FOLDER_NAME)
+        if (target.exists()) return dir
+        return runCatching { java.nio.file.Files.move(dir.toPath(), target.toPath()); target }
+            .onFailure { android.util.Log.w("Nebulos", "could not move ${dir.path} to ${target.path}", it) }.getOrDefault(dir)
+    }
+
+    /**
+     * The computer's game list now names a new place for the save folder, and nothing is there yet: the folder in use so far (same name, an older
+     * place such as `_ROMS/_Nebulos`) is renamed into it, so the saves come along. Same volume only (a rename); an existing target is never touched.
+     */
+    private fun moveOldSavesTo(target: File) {
+        val old = SaveRoot.persisted(getApplication())?.let(::File) ?: return
+        if (target.exists() || old.path == target.path || !old.isDirectory || !SaveDiscovery.isSaveFolderName(old.name)) return
+        runCatching { java.nio.file.Files.move(old.toPath(), target.toPath()) }
+            .onFailure { android.util.Log.w("Nebulos", "could not move ${old.path} to ${target.path}", it) }
+    }
+
+    private suspend fun useSaveRoot(path: String, autoMove: Boolean = false) {
         val ctx: Context = getApplication()
-        val dir = withContext(Dispatchers.IO) { SaveDiscovery.upgradeLegacyName(File(path)) }   // `_nebulos-save-data` -> `_Nebulos`
+        val dir = withContext(Dispatchers.IO) { SaveDiscovery.upgradeLegacyName(File(path)).let { if (autoMove) moveToTop(it) else it } }   // `_nebulos-save-data` -> `_Nebulos`
         val ok = withContext(Dispatchers.IO) { SaveRoot.set(ctx, dir) }
         if (!ok) { useFallbackRoot("Could not use ${dir.path} - using app storage"); return }
         saveWarning.value = null

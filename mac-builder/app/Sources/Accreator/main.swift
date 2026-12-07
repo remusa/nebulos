@@ -37,6 +37,61 @@ struct Game: Decodable {
     let onDevice: Bool?
 }
 
+// MARK: - the order Nebulos shows its games in (kept in step with ui/NebulosRoot.kt and ui/ReleaseOrder.kt)
+
+enum NebulosOrder {
+    static let series: [(String, String)] = [("metroid prime", "Metroid Prime"), ("metroid - prime", "Metroid Prime"), ("metroid", "Metroid"),
+        ("the legend of zelda", "The Legend of Zelda"), ("super mario", "Super Mario"), ("sly ", "Sly Cooper"), ("jak ", "Jak and Daxter"),
+        ("ratchet ", "Ratchet & Clank"), ("pokemon", "Pokemon"), ("pokémon", "Pokemon"), ("dark cloud", "Dark Cloud"), ("god of war", "God of War")]
+    static let pinned = ["The Legend of Zelda", "Metroid", "Metroid Prime", "Super Mario", "PS2"]
+    static let ps2Cores: Set<String> = ["jak", "darkcloud", "darkchronicle", "ico", "sotc", "gow"]
+    static let release: [String: [String]] = [
+        "Metroid": ["=metroid", "zero mission", "metroid - ii", "samus returns", "super metroid", "fusion", "other m", "dread"],
+        "Metroid Prime": ["prime", "echoes", "prime 2", "hunters", "prime 3", "corruption", "trilogy", "federation force", "prime 4"],
+        "The Legend of Zelda": ["=the legend of zelda", "zelda ii", "adventure of link", "a link to the past", "awakening dx", "awakening", "ocarina of time", "ocarina of time 3d", "mask",
+            "mask 3d", "oracle of seasons", "oracle of ages", "four swords", "wind waker", "wind waker hd", "four swords adventures", "minish cap",
+            "twilight princess", "twilight princess hd", "phantom hourglass", "spirit tracks", "skyward sword", "a link between worlds",
+            "triforce heroes", "breath of the wild", "tears of the kingdom", "echoes of wisdom"],
+        "Super Mario": ["=super mario bros", "super mario bros 2", "super mario bros 3", "super mario land", "super mario world", "super mario land 2",
+            "super mario all-stars", "super mario world 2", "super mario 64", "super mario sunshine", "super mario bros new", "super mario galaxy",
+            "super mario bros wii", "super mario galaxy 2", "super mario 3d land", "super mario bros new 2", "super mario bros u deluxe",
+            "super mario 3d world", "super mario odyssey", "super mario bros wonder"],
+        "Sly Cooper": ["thievius", "sly 2", "sly 3"],
+        "Jak and Daxter": ["jak and daxter", "jak ii", "jak 3", "jak x"],
+        "Ratchet & Clank": ["=ratchet & clank", "going commando", "up your arsenal", "deadlocked"],
+        "Pokemon": ["- red version", "- firered", "- silver version", "- ruby version", "- emerald", "- brilliant diamond"],
+        "Dark Cloud": ["=dark cloud", "dark cloud 2"],
+        "God of War": ["=god of war", "god of war ii"],
+    ]
+
+    static func seriesOf(_ title: String) -> String? { series.first { title.lowercased().hasPrefix($0.0) }?.1 }
+    static func isOtherM(_ title: String) -> Bool { title.range(of: "^metroid\\W*other\\W*m\\b", options: [.regularExpression, .caseInsensitive]) != nil }
+    static func rank(_ series: String, _ title: String) -> Int {
+        guard let keys = release[series] else { return Int.max }
+        let t = title.lowercased().replacingOccurrences(of: "é", with: "e").trimmingCharacters(in: .whitespaces)
+        var best = -1, bestLen = -1
+        for (i, k) in keys.enumerated() {
+            let exact = k.hasPrefix("=")
+            let hit = exact ? t == String(k.dropFirst()) : t.contains(k)
+            let len = exact ? Int.max : k.count
+            if hit && len > bestLen { best = i; bestLen = len }
+        }
+        return best < 0 ? Int.max : best
+    }
+    /// true when `a` comes before `b` in Nebulos's list.
+    static func before(_ a: Game, _ b: Game) -> Bool {
+        func heading(_ g: Game) -> String? { ps2Cores.contains(g.core ?? "") ? "PS2" : seriesOf(g.title) }
+        func pin(_ g: Game) -> Int { pinned.firstIndex(of: heading(g) ?? "") ?? pinned.count }
+        func place(_ g: Game) -> String { (seriesOf(g.title) ?? g.title).lowercased() }
+        func rel(_ g: Game) -> Int { seriesOf(g.title).map { rank($0, g.title) } ?? 0 }
+        if pin(a) != pin(b) { return pin(a) > pin(b) }
+        if place(a) != place(b) { return place(a) > place(b) }
+        if isOtherM(a.title) != isOtherM(b.title) { return !isOtherM(a.title) }
+        if rel(a) != rel(b) { return rel(a) < rel(b) }
+        return a.title.lowercased() < b.title.lowercased()
+    }
+}
+
 struct Device: Decodable {
     let serial, model: String
     let installed, allFiles: Bool
@@ -58,7 +113,7 @@ enum Settings {
     }
     /// A Nebulos app file the user picked, used only when none is bundled with this program.
     /// Where the big game data goes: "internal" or "card".
-    /// "list" (the game names in lists) or "boxart" (each game as its box art in a grid)
+    /// "boxart" (each game as its box art in a grid) or "list" (the game names in lists)
     static var view: String { get { d.string(forKey: "view") ?? "list" } set { d.set(newValue, forKey: "view") } }
     static var storage: String { get { d.string(forKey: "storage") ?? "internal" } set { d.set(newValue, forKey: "storage") } }
     /// How long each game took last time (seconds), and how fast copies to the device ran (bytes per second): the sync's time estimate learns from them.
@@ -255,13 +310,41 @@ func drawTickBox(_ box: NSRect, marked: Bool, minus: Bool) {
     }
 }
 
+/// The loading bar of the game being synced: orange filled from the left by `frac`, or (no `frac`: a step with no measurable progress) a band sliding across.
+func syncFillRect(in r: NSRect, frac: Double?, phase: Double) -> NSRect {
+    if let f = frac { return NSRect(x: r.minX, y: r.minY, width: r.width * CGFloat(min(1, max(0, f))), height: r.height) }
+    let bw = r.width * 0.3
+    let x = r.minX + CGFloat(phase) * (r.width + bw) - bw
+    let clipped = NSRect(x: x, y: r.minY, width: bw, height: r.height).intersection(r)
+    return clipped.isNull ? .zero : clipped
+}
+
+/// A small green check mark (a game that is finished while the sync goes on).
+func drawDoneCheck(_ box: NSRect, flipped: Bool = false) {
+    let p = NSBezierPath()
+    let lo = flipped ? box.maxY - 3 : box.minY + 3, hi = flipped ? box.minY + 2.5 : box.maxY - 2.5   // (a table row's y axis points down)
+    p.move(to: NSPoint(x: box.minX + 2, y: box.midY)); p.line(to: NSPoint(x: box.minX + 5, y: lo)); p.line(to: NSPoint(x: box.maxX - 1.5, y: hi))
+    p.lineWidth = 2; p.lineCapStyle = .round; p.lineJoinStyle = .round
+    NSColor.systemGreen.setStroke(); p.stroke()
+}
+
 final class HighlightRow: NSTableRowView {
     var marked = false
     var minus = false   // the right list marks games to take off the device: "-" instead of "+"
     var boxed = false   // a game that can be ticked gets a small check box at the left
+    var dim = false, active = false, done = false   // while a sync runs: all rows are greyed; the game being synced carries the bar; finished ones a check
+    var frac: Double? { didSet { needsDisplay = true } }
+    var phase = 0.0 { didSet { needsDisplay = true } }
     override func drawBackground(in dirtyRect: NSRect) {
+        if active {
+            brandOrange.withAlphaComponent(0.15).setFill(); bounds.fill()
+            brandOrange.withAlphaComponent(0.6).setFill(); syncFillRect(in: bounds, frac: frac, phase: phase).fill()
+        }
         guard boxed else { return }   // (no row highlight: the check box alone shows what is ticked)
-        drawTickBox(NSRect(x: 9, y: bounds.midY - 6, width: 12, height: 12), marked: marked, minus: minus)
+        let box = NSRect(x: 9, y: bounds.midY - 6, width: 12, height: 12)
+        if done { drawDoneCheck(box, flipped: isFlipped); return }
+        if dim && !active { NSGraphicsContext.current?.cgContext.setAlpha(0.35) }
+        drawTickBox(box, marked: marked, minus: minus)
     }
 }
 
@@ -270,13 +353,34 @@ final class HighlightRow: NSTableRowView {
 final class TickBox: NSView {
     var marked = false { didSet { needsDisplay = true } }
     var minus = false { didSet { needsDisplay = true } }
+    var done = false { didSet { needsDisplay = true } }
     override var intrinsicContentSize: NSSize { NSSize(width: 16, height: 16) }
-    override func draw(_ dirtyRect: NSRect) { drawTickBox(NSRect(x: 2, y: 2, width: 12, height: 12), marked: marked, minus: minus) }
+    override func draw(_ dirtyRect: NSRect) {
+        let r = NSRect(x: 2, y: 2, width: 12, height: 12)
+        if done { drawDoneCheck(r) } else { drawTickBox(r, marked: marked, minus: minus) }
+    }
 }
 
 final class GameTile: NSView {
     var onClick: (() -> Void)?
     var menuProvider: (() -> NSMenu?)?
+    let fill = NSView()      // the loading bar, laid over the cover of the game being synced
+    var active = false { didSet { fill.isHidden = !active; needsLayout = true } }
+    var frac: Double? { didSet { needsLayout = true } }
+    var phase = 0.0 { didSet { needsLayout = true } }
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        fill.wantsLayer = true
+        fill.layer?.backgroundColor = brandOrange.withAlphaComponent(0.6).cgColor
+        fill.layer?.cornerRadius = 6
+        fill.isHidden = true
+        addSubview(fill)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func layout() {
+        super.layout()
+        fill.frame = active ? syncFillRect(in: bounds, frac: frac, phase: phase) : .zero
+    }
     override func mouseDown(with event: NSEvent) { onClick?() }
     override func menu(for event: NSEvent) -> NSMenu? { menuProvider?() }
 }
@@ -288,7 +392,7 @@ final class FourWideLayout: NSCollectionViewFlowLayout {
         let w = collectionView?.bounds.width ?? 480
         let g = FourWideLayout.gap
         let tileW = max(40, floor((w - 5 * g) / 4))
-        itemSize = NSSize(width: tileW, height: floor(tileW * 1.5))
+        itemSize = NSSize(width: tileW, height: tileW)       // square covers
         minimumInteritemSpacing = g
         minimumLineSpacing = g
         let side = max(g, floor((w - 4 * tileW - 3 * g) / 2))   // what is left over is split evenly left and right
@@ -297,6 +401,9 @@ final class FourWideLayout: NSCollectionViewFlowLayout {
     }
     override func shouldInvalidateLayout(forBoundsChange newBounds: NSRect) -> Bool { newBounds.width != collectionView?.bounds.width }
 }
+
+/// How a game looks while a sync runs: everything greyed (`dim`), the one being synced carries the bar (`active`, `frac`/`phase`), finished ones a check (`done`).
+struct SyncLook { var dim = false, active = false, done = false; var frac: Double?; var phase = 0.0 }
 
 final class GameGridItem: NSCollectionViewItem {
     static let id = NSUserInterfaceItemIdentifier("GameGridItem")
@@ -318,7 +425,7 @@ final class GameGridItem: NSCollectionViewItem {
         boxBack.layer?.backgroundColor = NSColor(white: 0, alpha: 0.6).cgColor
         boxBack.layer?.cornerRadius = 5
         for v in [art, caption, boxBack, box] as [NSView] { v.translatesAutoresizingMaskIntoConstraints = false }
-        tile.addSubview(art); tile.addSubview(caption); tile.addSubview(boxBack); tile.addSubview(box)
+        tile.addSubview(art); tile.addSubview(tile.fill); tile.addSubview(caption); tile.addSubview(boxBack); tile.addSubview(box)
         NSLayoutConstraint.activate([
             art.topAnchor.constraint(equalTo: tile.topAnchor), art.bottomAnchor.constraint(equalTo: tile.bottomAnchor),
             art.leadingAnchor.constraint(equalTo: tile.leadingAnchor), art.trailingAnchor.constraint(equalTo: tile.trailingAnchor),
@@ -331,13 +438,14 @@ final class GameGridItem: NSCollectionViewItem {
     }
 
     /// `image` nil: no box art for this game: its name fills the tile instead.
-    func configure(_ g: Game, image: NSImage?, marked: Bool, minus: Bool, selectable: Bool) {
+    func configure(_ g: Game, image: NSImage?, marked: Bool, minus: Bool, selectable: Bool, sync: SyncLook = SyncLook()) {
         art.image = image
         caption.isHidden = image != nil
         caption.stringValue = g.title
         art.toolTip = g.title
-        box.marked = marked; box.minus = minus; box.isHidden = !selectable; boxBack.isHidden = !selectable
-        tile.alphaValue = g.supported ? 1 : 0.4
+        box.marked = marked; box.minus = minus; box.done = sync.done; box.isHidden = !(selectable || sync.done); boxBack.isHidden = box.isHidden
+        tile.alphaValue = !g.supported ? 0.4 : (sync.dim && !sync.active ? 0.4 : 1)
+        tile.frac = sync.frac; tile.phase = sync.phase; tile.active = sync.active
     }
 }
 
@@ -369,7 +477,6 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     var jobsDone = 0.0, jobsTotal = 1.0
     let leftGrid = NSCollectionView(), rightGrid = NSCollectionView()   // the Box Art view's two grids
     var listScrolls: [NSScrollView] = [], gridScrolls: [NSScrollView] = []
-    let viewControl = NSSegmentedControl(labels: ["List", "Box Art"], trackingMode: .selectOne, target: nil, action: nil)
     var artImages: [String: NSImage] = [:], artMissing = Set<String>()
     var pulled = false, pullObserver: Any?   // pull-down refresh of the left list
     let syncButton = SyncButton(title: "", target: nil, action: nil)
@@ -417,7 +524,6 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         let rows = NSStackView(views: [
             pathRow("Switch prod.keys", keysLabel, #selector(chooseKeys), button: "Upload..."),
         ] + (Settings.apkBundled ? [] : [pathRow("Nebulos app file (.apk)", apkLabel, #selector(chooseApk))]) + [
-            statusRow("View", viewControl),
             divider,
             statusRow("Nebulos installed", installedLabel),
             statusRow("All files access", filesLabel),
@@ -528,6 +634,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         leftTitle.lineBreakMode = .byTruncatingMiddle
         leftTitle.toolTip = "The games folder: every game in it and in the folders inside it is listed (folders starting with _ or . are skipped). Double-click to choose another folder."
         leftTitle.onClick = { [weak self] n in
+            guard self?.running == nil else { return }
             if Settings.roms.isEmpty || n >= 2 { self?.chooseRoms() }
         }
         for (count, isLeft) in [(leftCount, true), (rightCount, false)] {
@@ -605,9 +712,6 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             let over = -(clip.bounds.origin.y + clip.contentInsets.top)
             if over > 70, !self.pulled { self.pulled = true; if self.running == nil { self.check() } } else if over <= 1 { self.pulled = false }
         }
-        viewControl.target = self; viewControl.action = #selector(viewChanged)
-        viewControl.selectedSegmentBezelColor = brandOrange
-        viewControl.font = appFont(13)
         syncButton.target = self; syncButton.action = #selector(syncOrStop)
         // A squarish orange button carrying a sync symbol (two arrows chasing each other); it shows a stop square while a sync runs
         syncButton.isBordered = false
@@ -707,15 +811,20 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     }
 
     func setBusy(_ busy: Bool) {
-        progress.isHidden = !busy
+        progress.isHidden = true      // (the bar is on the game being synced instead)
         syncing = busy
+        for c in [devicePopup, storagePopup, pathsButton] as [NSControl] { c.isEnabled = !busy }
+        if busy { setPaths(false) }
+        animTimer?.invalidate(); animTimer = nil; activeFrac = nil
         tick?.invalidate(); tick = nil
         if busy {
-            currentTitle = ""; stepText = ""; copyText = ""; currentKey = ""; jobStart = nil; finished = []
-            plan = plannedJobs()
+            currentTitle = ""; stepText = ""; copyText = ""; currentKey = ""; jobStart = nil; finished = []; worked = []
+            plan = plannedJobs(); worked = Set(plan.map { $0.key })
             refreshSyncText()
             tick = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.refreshSyncText() }   // (the time left counts down on its own)
+            animTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.animateActive() }
         } else { plan = [] }
+        reloadTables()
         showSyncSymbol(busy: busy)   // one button: it starts the sync, and while one runs it stops it
         if busy {
             activity = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .userInitiated], reason: "Copying games to the device")
@@ -763,6 +872,29 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     /// Wanted on the device afterwards: a game already there stays unless marked for removal; any other must be ticked to be added.
     func isChosen(_ g: Game) -> Bool { g.found && g.supported && (g.onDevice == true ? !removals.contains(g.key) : adds.contains(g.key)) }
 
+    // MARK: how the games look while a sync runs
+
+    var activeFrac: Double?, animPhase = 0.0, animTimer: Timer?, worked = Set<String>()
+
+    func syncLook(_ g: Game) -> SyncLook {
+        guard syncing else { return SyncLook() }
+        let finishedKey = finished.contains(g.key)
+        // only games the sync actually works on get a check (the ones ticked to add or remove, or that needed work): the games that just stay put do not
+        let done = finishedKey && worked.contains(g.key)
+        return SyncLook(dim: true, active: !finishedKey && g.key == currentKey, done: done, frac: activeFrac, phase: animPhase)
+    }
+
+    /// Moves the sliding band (and the bar) on the game being synced: only its row / tile is touched.
+    func animateActive() {
+        guard syncing, !currentKey.isEmpty else { return }
+        animPhase += 0.02; if animPhase > 1 { animPhase = 0 }
+        for (rows, t, grid) in [(left, table, leftGrid), (right, deviceTable, rightGrid)] {
+            guard let i = rows.firstIndex(where: { $0.key == currentKey }), !finished.contains(currentKey) else { continue }
+            if let v = t.rowView(atRow: i, makeIfNecessary: false) as? HighlightRow { v.active = true; v.frac = activeFrac; v.phase = animPhase }
+            if let it = grid.item(at: IndexPath(item: i, section: 0)) as? GameGridItem { it.tile.active = true; it.tile.frac = activeFrac; it.tile.phase = animPhase }
+        }
+    }
+
     func reloadTables() {
         left = games.filter { $0.onDevice != true }
         right = games.filter { $0.onDevice == true }
@@ -770,18 +902,12 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         leftGrid.reloadData(); rightGrid.reloadData()
     }
 
-    // MARK: the View setting: List or Box Art
+    // MARK: the layout: list on the left, art on the right
 
-    @objc func viewChanged() {
-        Settings.view = viewControl.selectedSegment == 1 ? "boxart" : "list"
-        applyView()
-    }
-
+    /// Fixed layout: the games on the computer (left) are a list, the games on the device (right) are shown as art.
     func applyView() {
-        let box = Settings.view == "boxart"
-        viewControl.selectedSegment = box ? 1 : 0
-        listScrolls.forEach { $0.isHidden = box }
-        gridScrolls.forEach { $0.isHidden = !box }
+        listScrolls[0].isHidden = false; gridScrolls[0].isHidden = true
+        listScrolls[1].isHidden = true; gridScrolls[1].isHidden = false
         reloadTables()
     }
 
@@ -790,7 +916,10 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         let name = (g.file as NSString).deletingPathExtension
         if let i = artImages[name] { return i }
         if artMissing.contains(name) { return nil }
-        if let url = Bundle.main.url(forResource: name, withExtension: "jpg", subdirectory: "boxart"), let img = NSImage(contentsOf: url) { artImages[name] = img; return img }
+        // the clean square; a game without one falls back to the marked square, then the plain cover
+        for sub in ["boxart/square_clean", "boxart/square", "boxart"] {
+            if let url = Bundle.main.url(forResource: name, withExtension: "jpg", subdirectory: sub), let img = NSImage(contentsOf: url) { artImages[name] = img; return img }
+        }
         artMissing.insert(name)
         return nil
     }
@@ -801,7 +930,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         let isLeft = collectionView === leftGrid
         let g = (isLeft ? left : right)[indexPath.item]
         let item = collectionView.makeItem(withIdentifier: GameGridItem.id, for: indexPath) as! GameGridItem
-        item.configure(g, image: boxArt(for: g), marked: isLeft ? isChosen(g) : (g.supported && !isChosen(g)), minus: !isLeft, selectable: isLeft ? (g.found && g.supported) : g.supported)
+        item.configure(g, image: boxArt(for: g), marked: isLeft ? isChosen(g) : (g.supported && !isChosen(g)), minus: !isLeft, selectable: isLeft ? (g.found && g.supported) : g.supported, sync: syncLook(g))
         item.tile.onClick = { [weak self] in self?.toggleGame(g, inLeft: isLeft) }
         item.tile.menuProvider = { [weak self] in self?.infoMenu(for: g) }
         return item
@@ -839,6 +968,8 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             v.marked = tableView === table ? isChosen(g) : (g.supported && !isChosen(g))
             v.boxed = tableView === table ? (g.found && g.supported) : g.supported
             v.minus = tableView !== table
+            let l = syncLook(g)
+            v.dim = l.dim; v.active = l.active; v.done = l.done; v.frac = l.frac; v.phase = l.phase
         }
         return v
     }
@@ -868,6 +999,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         }
         games.sort { a, b in
             if a.supported != b.supported { return a.supported }
+            if sortKey == "title" { return sortAscending ? NebulosOrder.before(a, b) : NebulosOrder.before(b, a) }
             switch sortKey {
             case "size": if a.size != b.size { return sortAscending ? a.size < b.size : a.size > b.size }
             case "send":
@@ -1118,9 +1250,18 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         games.forEach { if isChosen($0) { status[$0.key] = "waiting" } else if $0.onDevice == true && $0.supported { status[$0.key] = "waiting to be removed" } }
         reloadTables()
         begin(args, title: "Installing Nebulos and syncing the games", onLine: { l in
-            let p = l.split(separator: " ", maxSplits: 3).map(String.init)
+            var p = l.split(separator: " ", maxSplits: 3).map(String.init)
+            // a game's key can hold spaces (the plain copies are keyed by file name: "Metroid - Fusion.gba"): read it as everything before the state word
+            if l.hasPrefix("@@job "), let m = l.range(of: #"^@@job (.+?) (start|done|skipped|failed)(?: (.*))?$"#, options: .regularExpression) {
+                let t = String(l[m])
+                let re = try! NSRegularExpression(pattern: #"^@@job (.+?) (start|done|skipped|failed)(?: (.*))?$"#)
+                if let r = re.firstMatch(in: t, range: NSRange(t.startIndex..., in: t)) {
+                    func g(_ i: Int) -> String? { Range(r.range(at: i), in: t).map { String(t[$0]) } }
+                    p = ["@@job", g(1) ?? "", g(2) ?? ""] + (g(3).map { [$0] } ?? [])
+                }
+            }
             if p.count >= 3, p[0] == "@@job" {
-                if p[2] == "start" { self.currentKey = p[1]; self.jobStart = Date() }
+                if p[2] == "start" { self.currentKey = p[1]; self.jobStart = Date(); self.activeFrac = nil; self.worked.insert(p[1]) }
                 else {
                     if p[2] == "done", !(p.count > 3 && p[3] == "removed"), let st = self.jobStart, self.currentKey == p[1] { var t = Settings.jobSeconds; t[p[1]] = Date().timeIntervalSince(st); Settings.jobSeconds = t }
                     self.finished.insert(p[1])
@@ -1172,7 +1313,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     func refreshSyncText() {
         guard syncing else { return }
-        var head = currentTitle.isEmpty ? "Starting..." : "\(currentTitle)  (\(min(Int(jobsDone) + 1, Int(jobsTotal))) of \(Int(jobsTotal)))"
+        var head = currentTitle.isEmpty ? "Starting..." : "\(currentTitle)  (\(min(Int(jobsDone) + 1, max(Int(jobsTotal) - 1, 1))) of \(max(Int(jobsTotal) - 1, 1)))"   // (the script counts one step more than there are games: the game list at the end)
         if !plan.isEmpty { head += " · about \(durationText(remainingSeconds())) left" }
         let detail = [stepText, copyText].filter { !$0.isEmpty }.joined(separator: " · ")
         summary.stringValue = detail.isEmpty ? head : head + "\n" + detail
@@ -1183,7 +1324,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     func noteStep(_ l: String) {
         var t = l.trimmingCharacters(in: .whitespaces)
         guard syncing, !t.isEmpty else { return }
-        if t.hasPrefix("=="), t.hasSuffix("==") { t = String(t.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespaces); copyText = "" }
+        if t.hasPrefix("=="), t.hasSuffix("==") { t = String(t.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespaces); copyText = ""; activeFrac = nil }   // a new step: back to the sliding band until it reports a copy
         stepText = t.count > 80 ? String(t.prefix(79)) + "…" : t
         refreshSyncText()
     }
@@ -1198,6 +1339,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             sampleBytes = done; sampleTime = now
         }
         let frac = Double(done) / Double(total)
+        activeFrac = max(activeFrac ?? 0, frac)       // (the game's own bar only moves forward)
         progress.doubleValue = min(1, (jobsDone + frac) / jobsTotal)
         var t = "\(sizeText(done)) of \(sizeText(total))"
         if speed > 0 {
@@ -1244,6 +1386,8 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             cell.textColor = ["done", "already on the device", "on the device"].contains(st) ? .systemGreen : st == "FAILED" ? .systemRed : .labelColor
         }
         if !g.supported { cell.textColor = .tertiaryLabelColor }
+        let look = syncLook(g)
+        if look.dim && !look.active { cell.textColor = .tertiaryLabelColor }
         // every cell sits in a wrapper, centered on the row (the Game cell with room at the left for the check box)
         let wrap = NSView()
         cell.translatesAutoresizingMaskIntoConstraints = false

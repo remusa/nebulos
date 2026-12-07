@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -132,6 +133,7 @@ fun NebulosRoot(vm: MainViewModel) {
                 else -> MainScreen(vm, pickSave = { savePicker.launch(null) })
             }
             LaunchProgressScreen(vm)
+            SyncSplash(vm)
         }
     }
 }
@@ -155,6 +157,29 @@ private fun LaunchProgressScreen(vm: MainViewModel) {
                 cur.steps.dropLast(1).forEach { Text("OK  $it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1) }
             }
             Text(coloredKeyHint("B CANCEL"), Modifier.padding(top = 26.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** Shown while Accreator is syncing this device: blocks everything so nobody touches or unplugs it. */
+@Composable
+private fun SyncSplash(vm: MainViewModel) {
+    val info by vm.syncInfo.collectAsStateWithLifecycle()
+    val cur = info ?: return
+    BackHandler { }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).focusRequester(focus).focusable()
+        .onPreviewKeyEvent { true }.pointerInput(Unit) { detectTapGestures { } }, contentAlignment = Alignment.Center) {
+        Column(Modifier.fillMaxWidth(0.8f), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("SYNCING", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            Text("DON'T TOUCH OR UNPLUG YOUR NOVA", Modifier.padding(top = 6.dp, bottom = 24.dp), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            Box(Modifier.fillMaxWidth().height(22.dp).border(2.dp, androidx.compose.ui.graphics.Color(0xFF2A2A31)).padding(3.dp)) {
+                val f = if (cur.total > 0) (cur.n - 1).coerceAtLeast(0).toFloat() / cur.total else 0f
+                Box(Modifier.fillMaxHeight().fillMaxWidth(f.coerceIn(0f, 1f)).background(androidx.compose.ui.graphics.Color(0xFFFF6B4A)))
+            }
+            if (cur.game.isNotEmpty()) Text(cur.game.uppercase(), Modifier.padding(top = 20.dp), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onBackground, textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 2)
+            if (cur.total > 0) Text("GAME ${cur.n.coerceAtLeast(1)} OF ${cur.total}", Modifier.padding(top = 6.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -229,6 +254,7 @@ private fun MainScreen(vm: MainViewModel, pickSave: () -> Unit) {
             false
         }
     ) {
+        InfoBar()
         val notice by vm.crashNotice.collectAsStateWithLifecycle()
         notice?.let { (title, hint) ->
             Column {
@@ -252,7 +278,7 @@ private fun MainScreen(vm: MainViewModel, pickSave: () -> Unit) {
         // tab (touch) still opens that collection's own options.
         val newOpen = editor != null && editor?.collectionId == null
         val showSel = !settingsOpen && !newOpen
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).onFocusChanged { tabsFocused = it.hasFocus }, verticalAlignment = Alignment.CenterVertically) {
+        if (cols.isNotEmpty() || scanning) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).onFocusChanged { tabsFocused = it.hasFocus }, verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.weight(1f, fill = false).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -294,31 +320,42 @@ internal fun titleInSeries(title: String): String =
 /** Every PlayStation 2 game folds into this one heading, whatever its series. */
 private const val PS2_HEADING = "PS2"
 
-private fun headingOf(g: com.noryan.nebulos.data.GameEntity): String? = if (g.system == "PS2") PS2_HEADING else seriesOf(g.title)
+/** Sly, Jak and Ratchet keep their own heading even though they are PS2 games; every other PS2 game folds into [PS2_HEADING]. */
+private val PS2_SERIES = setOf("Sly Cooper", "Jak and Daxter", "Ratchet & Clank")
+
+private fun headingOf(g: com.noryan.nebulos.data.GameEntity): String? =
+    if (g.system == "PS2") seriesOf(g.title)?.takeIf { it in PS2_SERIES } ?: PS2_HEADING else seriesOf(g.title)
+
+/** The label shown above a collection in the Art grid (PS2 and the single games have none). */
+private val COLLECTION_LABELS = mapOf("The Legend of Zelda" to "The Legend of Zelda", "Metroid" to "Metroid", "Metroid Prime" to "Metroid Prime", "Super Mario" to "Super Mario",
+    "Pokemon" to "Pokémon", "Jak and Daxter" to "Jak and Daxter", "Ratchet & Clank" to "Ratchet & Clank", "Sly Cooper" to "Sly Cooper")
+
+/** The collection a game belongs to in the Art grid: its series (PS2 games share one), else "other". */
+private fun collectionOf(g: com.noryan.nebulos.data.GameEntity): String = headingOf(g) ?: "\u0000other"
+
+/** The group of collections a game sits in: Metroid and Metroid Prime are one group; every other collection is its own; all the rest together. */
+private fun groupOf(g: com.noryan.nebulos.data.GameEntity): String = collectionOf(g).let { if (it == "Metroid Prime") "Metroid" else it }
 
 internal fun seriesOf(title: String): String? = SERIES.firstOrNull { title.startsWith(it.first, ignoreCase = true) }?.second
 
 private val OTHER_M = Regex("^metroid\\W*other\\W*m\\b", RegexOption.IGNORE_CASE)
 
-/** Where a title's series sits in the flat list: A-Z by series, except that Other M (still a Metroid game) comes straight after the Metroid Prime series, by the user's choice. */
-internal fun listPlace(title: String): String = if (OTHER_M.containsMatchIn(title)) "metroid prime~" else (seriesOf(title) ?: title).lowercase()
+/** Where a title's series sits in the flat list: A-Z by series, (Other M sorts last inside Metroid, see categoriesOf). */
+internal fun listPlace(title: String): String = (seriesOf(title) ?: title).lowercase()
 
-/** One flat list ordered A-Z by series (a game outside a series counts by its own title); inside a series, by release ([ReleaseOrder]). */
-private val BY_SERIES_THEN_RELEASE = compareBy<com.noryan.nebulos.data.GameEntity>(
-    { listPlace(it.title) },
-    { g -> seriesOf(g.title)?.let { ReleaseOrder.rank(it, g.title) } ?: 0 },
-    { it.title.lowercase() },
-    { if (it.system == "WIIU" || it.system == "SWITCH2") 1 else 0 },   // two files of one name (Twilight Princess, Ocarina of Time): the original, then the remake
-)
+/** Collections in order of importance; every other game comes after them. */
+private val PINNED_SERIES = listOf("The Legend of Zelda", "Metroid", "Metroid Prime", "Super Mario", "Pokemon", "Jak and Daxter", "Ratchet & Clank", "Sly Cooper", PS2_HEADING)
 
-/** Series first, in this order, when the library has them; every other game comes after, in [BY_SERIES_THEN_RELEASE] order. */
-private val PINNED_SERIES = listOf("The Legend of Zelda", "Metroid", "Metroid Prime", "Super Mario", PS2_HEADING)
-
-/** The whole library as one raw list (no tabs): Zelda, Metroid, Metroid Prime, Mario, PS2, then the rest; each series in release order. Full titles. */
+/** The whole library as one raw list (no tabs): the collections in [PINNED_SERIES] order, then the rest (A-Z); each collection in release order. Full titles. */
 private fun categoriesOf(games: List<com.noryan.nebulos.data.GameEntity>): List<Category> {
     fun rank(g: com.noryan.nebulos.data.GameEntity) = PINNED_SERIES.indexOf(headingOf(g)).let { if (it < 0) PINNED_SERIES.size else it }
-    val sorted = games.sortedWith(compareBy<com.noryan.nebulos.data.GameEntity>({ rank(it) }).then(BY_SERIES_THEN_RELEASE))
-    return listOf(Category("All Games", sorted.asReversed().map { ListRow(it, false) }))
+    val sorted = games.sortedWith(
+        compareBy<com.noryan.nebulos.data.GameEntity> { rank(it) }.thenBy { listPlace(it.title) }
+            .thenBy { if (OTHER_M.containsMatchIn(it.title)) 1 else 0 }      // Other M: below the other Metroid games
+            .thenBy { g -> seriesOf(g.title)?.let { ReleaseOrder.rank(it, g.title) } ?: 0 }
+            .thenBy { it.title.lowercase() }
+            .thenBy { if (it.system == "WIIU" || it.system == "SWITCH2") 1 else 0 })
+    return listOf(Category("All Games", sorted.map { ListRow(it, false) }))
 }
 
 /** The game list: the whole library ([collectionId] == null) or one collection's games. Same rows; A / tap opens the launch panel. */
@@ -370,7 +407,8 @@ private fun GameList(vm: MainViewModel, collectionId: Long?) {
         return
     }
     // The View setting: the same games as names in a list, or as box art in a grid. The launch panel and the options then open in a sheet over the grid.
-    val boxMode = vm.viewMode.collectAsStateWithLifecycle().value == "boxart"
+    val viewMode = vm.viewMode.collectAsStateWithLifecycle().value
+    val boxMode = viewMode == "art"
     val tileFocus = remember { HashMap<Long, FocusRequester>() }
     var lastTile by remember { mutableStateOf<Long?>(null) }
     var focusedTitle by remember { mutableStateOf<String?>(null) }
@@ -461,6 +499,28 @@ private fun LaunchPanel(resume: Boolean, launchFocus: FocusRequester, onResume: 
     }
 }
 
+/** A setting with a few choices side by side in one pill, the chosen one filled orange (the same control as Accreator's View setting). */
+@Composable
+private fun SegmentedRow(label: String, options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+    val pill = RoundedCornerShape(8.dp)
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+        Row(Modifier.clip(pill).background(Color(0xFF1B1B20)).border(androidx.compose.foundation.BorderStroke(2.dp, Color(0xFF2A2A31)), pill)) {
+            options.forEachIndexed { i, text ->
+                val src = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                val focused by src.collectIsFocusedAsState()
+                val on = i == selected
+                Text(text, Modifier.background(if (on) Color(0xFFFF6B4A) else Color.Transparent)
+                    .border(androidx.compose.foundation.BorderStroke(if (focused) 3.dp else 0.dp, if (focused) Color.White else Color.Transparent), pill)
+                    .onPreviewKeyEvent { e -> if (e.key == Key.ButtonA) { if (e.type == KeyEventType.KeyUp) onSelect(i); true } else false }
+                    .clickable(interactionSource = src, indication = null) { onSelect(i) }
+                    .padding(horizontal = 18.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.titleSmall, color = if (on) Color(0xFF14080A) else Color(0xFFE6E6EA), maxLines = 1)
+            }
+        }
+    }
+}
+
 /** A game's OPTIONS: remove from / add to a collection, and which core runs it. A narrow stack of in-game-menu-style buttons. */
 @Composable
 private fun OptionsPanel(
@@ -504,26 +564,45 @@ private fun OptionsPanel(
     }
 }
 
-/** The Box Art view: the games as covers, four across, evenly spaced; the focused game's name under the grid. */
+/** The Art view: the games as square covers (the CLEAN set: no system marking), five across; the focused game's name floats over the bottom edge. */
 @Composable
 private fun BoxArtGrid(rows: List<ListRow>, tick: Int, launching: Boolean, tileFocus: HashMap<Long, FocusRequester>, focusedTitle: String?, onFocused: (GameEntity) -> Unit, onOpen: (GameEntity) -> Unit) {
     val ctx = LocalContext.current
-    Column(Modifier.fillMaxSize()) {
-        LazyVerticalGrid(GridCells.Fixed(4), Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(12.dp),
+    // The grid fills the whole area down to the screen edge; the focused game's name floats over its bottom edge.
+    Box(Modifier.fillMaxSize()) {
+        LazyVerticalGrid(GridCells.Fixed(5), Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 40.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (launching) item(span = { GridItemSpan(maxLineSpan) }) { Text("PREPARING ROM...", Modifier.padding(4.dp), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium) }
-            gridItems(rows, key = { it.g.id }) { row ->
-                val g = row.g
-                val art = remember(g.id, tick) { BoxArt.load(ctx, g) }
-                CoverTile(g, art, Modifier.focusRequester(tileFocus.getOrPut(g.id) { FocusRequester() }), { onFocused(g) }, { onOpen(g) })
+            // Same order as the list (collections, each in release order). A new collection starts on a new line; a bigger gap separates the groups of collections.
+            var prev: ListRow? = null
+            for (row in rows) {
+                val before = prev
+                prev = row
+                val newCollection = before == null || collectionOf(before.g) != collectionOf(row.g)
+                if (before != null && newCollection) {
+                    val wide = groupOf(before.g) != groupOf(row.g)
+                    item(key = "break-${row.g.id}", span = { GridItemSpan(maxLineSpan) }) { Spacer(Modifier.fillMaxWidth().height(if (wide) 16.dp else 0.dp)) }
+                }
+                // A small label above each named collection
+                if (newCollection) COLLECTION_LABELS[collectionOf(row.g)]?.let { label ->
+                    item(key = "label-${row.g.id}", span = { GridItemSpan(maxLineSpan) }) {
+                        Text(label.uppercase(), Modifier.fillMaxWidth().padding(start = 4.dp, top = 2.dp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, maxLines = 1)
+                    }
+                }
+                item(key = row.g.id) {
+                    val g = row.g
+                    // The clean square; a game without one falls back to the marked square, then the plain cover.
+                    val art = remember(g.id, tick) { BoxArt.loadCleanSquare(ctx, g) ?: BoxArt.loadSquare(ctx, g) ?: BoxArt.load(ctx, g) }
+                    CoverTile(g, art, Modifier.focusRequester(tileFocus.getOrPut(g.id) { FocusRequester() }), { onFocused(g) }, { onOpen(g) })
+                }
             }
         }
-        Text(focusedTitle?.uppercase().orEmpty(), Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, textAlign = TextAlign.Center)
+        if (!focusedTitle.isNullOrEmpty()) Text(focusedTitle.uppercase(), Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = 0.72f)).padding(horizontal = 16.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, textAlign = TextAlign.Center)
     }
 }
 
-/** One cover of the Box Art grid (2:3). Controller focus shows as an orange border; A / tap opens the game's launch sheet. No art: the game's name on the tile. */
+/** One cover of the Art grid (a square). Controller focus shows as an orange border; A / tap opens the game's launch sheet. No art: the game's name on the tile. */
 @Composable
 private fun CoverTile(g: GameEntity, art: ImageBitmap?, modifier: Modifier, onFocused: () -> Unit, onOpen: () -> Unit) {
     val src = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
@@ -531,7 +610,7 @@ private fun CoverTile(g: GameEntity, art: ImageBitmap?, modifier: Modifier, onFo
     LaunchedEffect(focused) { if (focused) onFocused() }
     val shape = RoundedCornerShape(6.dp)
     Box(
-        modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(shape).background(Color(0xFF212121))
+        modifier.fillMaxWidth().aspectRatio(1f).clip(shape).background(Color(0xFF212121))
             .border(androidx.compose.foundation.BorderStroke(if (focused) 3.dp else 1.dp, if (focused) Color(0xFFFF6B4A) else Color(0xFF2A2A31)), shape)
             .onPreviewKeyEvent { e -> if (e.key == Key.ButtonA) { if (e.type == KeyEventType.KeyUp) onOpen(); true } else false }
             .clickable(interactionSource = src, indication = null, onClick = onOpen),
@@ -598,11 +677,7 @@ private fun SettingsTab(vm: MainViewModel, pickSave: () -> Unit) {
         }
         item {
             val mode by vm.viewMode.collectAsStateWithLifecycle()
-            SettingRow("VIEW", if (mode == "boxart") "BOX ART" else "LIST", open == "view", { toggle("view") }) {
-                FocusLine("LIST", marked = mode != "boxart") { vm.setViewMode("list"); open = null }
-                FocusLine("BOX ART", marked = mode == "boxart") { vm.setViewMode("boxart"); open = null }
-                Note("Box Art shows each game as its cover, four across. The covers come from the Nebulos Mac builder (Accreator): they are copied to this device when it syncs. A game with no cover shows its name.")
-            }
+            SegmentedRow("VIEW", listOf("LIST", "ART"), if (mode == "art") 1 else 0) { vm.setViewMode(if (it == 1) "art" else "list") }
         }
         item {
             val saveName = if (saveWarning != null) "APP STORAGE (WARNING)" else saveInfo?.path?.let(::friendlyPath) ?: "NOT SET UP YET"
@@ -686,15 +761,118 @@ internal fun Note(t: String) {
 }
 
 /**
- * A folder path for people: `/storage/emulated/0/_ROMS` -> `Internal Storage/_ROMS`, `/storage/6ADF-AE4E/_ROMS/x` -> `SD Card/_ROMS/x`.
- * Every folder of the real path is kept; only the volume part is renamed. Anything else keeps its own path, split the same way.
+ * A folder path for people: `/storage/emulated/0/_ROMS` -> `_ROMS` (the internal storage is the default place, so it is not named), `/storage/6ADF-AE4E/_ROMS/x` -> `SD Card/_ROMS/x`.
+ * Every folder of the real path is kept; only the volume part is renamed or left out. Anything else keeps its own path, split the same way.
  */
 internal fun friendlyPath(path: String): String {
     val parts = path.trim('/').split('/').filter { it.isNotEmpty() }
     if (parts.firstOrNull() == "storage" && parts.size >= 2) {
-        return if (parts[1] == "emulated") (listOf("Internal Storage") + parts.drop(3)).joinToString("/")
+        return if (parts[1] == "emulated") parts.drop(3).joinToString("/").ifEmpty { "Internal Storage" }
         else (listOf("SD Card") + parts.drop(2)).joinToString("/")
     }
-    if (parts.firstOrNull() == "sdcard") return (listOf("Internal Storage") + parts.drop(1)).joinToString("/")
+    if (parts.firstOrNull() == "sdcard") return parts.drop(1).joinToString("/").ifEmpty { "Internal Storage" }
     return parts.joinToString("/").ifEmpty { "/" }
+}
+
+
+/** The bar across the top of the home screen: the time on the left; the network (Wi-Fi bars, "ETH" for a cable, a slashed Wi-Fi when offline) and the battery on the right. */
+@Composable
+private fun InfoBar() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var pct by remember { mutableStateOf<Int?>(null) }
+    var charging by remember { mutableStateOf(false) }
+    androidx.compose.runtime.DisposableEffect(ctx) {
+        fun read(i: Intent?) {
+            val level = i?.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = i?.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100) ?: 100
+            if (level >= 0 && scale > 0) pct = level * 100 / scale
+            charging = (i?.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
+        }
+        val rx = object : android.content.BroadcastReceiver() { override fun onReceive(c: android.content.Context?, i: Intent?) = read(i) }
+        read(ctx.registerReceiver(rx, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED)))
+        onDispose { runCatching { ctx.unregisterReceiver(rx) } }
+    }
+    // The time follows the system's 12 / 24 hour setting and the clock ticks every minute (and on a time or zone change).
+    var time by remember { mutableStateOf(clockText(ctx)) }
+    androidx.compose.runtime.DisposableEffect(ctx) {
+        val rx = object : android.content.BroadcastReceiver() { override fun onReceive(c: android.content.Context?, i: Intent?) { time = clockText(ctx) } }
+        val f = android.content.IntentFilter().apply { addAction(Intent.ACTION_TIME_TICK); addAction(Intent.ACTION_TIME_CHANGED); addAction(Intent.ACTION_TIMEZONE_CHANGED) }
+        ctx.registerReceiver(rx, f)
+        onDispose { runCatching { ctx.unregisterReceiver(rx) } }
+    }
+    // Network: 0 = offline, -1 = wired, 1..4 = Wi-Fi bars (4 when the signal level is not reported).
+    var net by remember { mutableStateOf(0) }
+    androidx.compose.runtime.DisposableEffect(ctx) {
+        val cm = ctx.getSystemService(android.net.ConnectivityManager::class.java)
+        val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(n: android.net.Network, c: android.net.NetworkCapabilities) {
+                net = when {
+                    c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) -> -1
+                    c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> {
+                        val rssi = c.signalStrength
+                        if (rssi == Int.MIN_VALUE || rssi == 0) 4 else (android.net.wifi.WifiManager.calculateSignalLevel(rssi, 5) .coerceIn(0, 4)).coerceAtLeast(1)
+                    }
+                    else -> 4
+                }
+            }
+            override fun onLost(n: android.net.Network) { net = 0 }
+        }
+        runCatching { cm.registerDefaultNetworkCallback(cb) }
+        onDispose { runCatching { cm.unregisterNetworkCallback(cb) } }
+    }
+    val col = MaterialTheme.colorScheme.onSurfaceVariant
+    val sans = androidx.compose.ui.text.font.FontFamily.SansSerif
+    Column {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+            // Plain sans digits: the pixel font draws its zeros with a fill inside.
+            Text(time, style = MaterialTheme.typography.labelLarge.copy(fontFamily = sans), color = MaterialTheme.colorScheme.onBackground, maxLines = 1)
+            Spacer(Modifier.weight(1f))
+            if (net == -1) Text("ETH", style = MaterialTheme.typography.labelMedium.copy(fontFamily = sans), color = col, maxLines = 1)
+            else WifiIcon(net, col)
+            pct?.let { p ->
+                Spacer(Modifier.width(14.dp))
+                BatteryIcon(p, charging, col)
+                Text("$p%", Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelMedium.copy(fontFamily = sans), color = col, maxLines = 1)
+            }
+        }
+        androidx.compose.material3.HorizontalDivider(color = col.copy(alpha = 0.18f))
+    }
+}
+
+private fun clockText(ctx: android.content.Context): String = android.text.format.DateFormat.getTimeFormat(ctx).format(java.util.Date())
+
+/** Wi-Fi: a dot and three arcs, [bars] (0..4) of them lit; 0 = offline, drawn dim with a slash through it. */
+@Composable
+private fun WifiIcon(bars: Int, color: androidx.compose.ui.graphics.Color) {
+    androidx.compose.foundation.Canvas(Modifier.size(width = 20.dp, height = 14.dp)) {
+        val w = size.width; val h = size.height; val cx = w / 2; val base = h - 1.5.dp.toPx(); val stroke = 1.8.dp.toPx()
+        val dim = color.copy(alpha = 0.25f)
+        fun tone(i: Int) = if (bars >= i) color else dim
+        drawCircle(tone(1), radius = 1.7.dp.toPx(), center = androidx.compose.ui.geometry.Offset(cx, base))
+        for (k in 1..3) {
+            val r = k * (h - 3.dp.toPx()) / 3.4f
+            drawArc(tone(k + 1), startAngle = -135f, sweepAngle = 90f, useCenter = false, topLeft = androidx.compose.ui.geometry.Offset(cx - r, base - r),
+                size = androidx.compose.ui.geometry.Size(2 * r, 2 * r), style = androidx.compose.ui.graphics.drawscope.Stroke(stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round))
+        }
+        if (bars == 0) drawLine(color, androidx.compose.ui.geometry.Offset(1.dp.toPx(), 1.dp.toPx()), androidx.compose.ui.geometry.Offset(w - 1.dp.toPx(), h - 1.dp.toPx()), stroke)
+    }
+}
+
+@Composable
+private fun BatteryIcon(pct: Int, charging: Boolean, color: androidx.compose.ui.graphics.Color) {
+    androidx.compose.foundation.Canvas(Modifier.size(width = 26.dp, height = 13.dp)) {
+        val w = size.width; val h = size.height; val nub = w * 0.08f; val body = w - nub; val stroke = 1.6.dp.toPx()
+        drawRoundRect(color, size = androidx.compose.ui.geometry.Size(body, h), cornerRadius = androidx.compose.ui.geometry.CornerRadius(2.dp.toPx()), style = androidx.compose.ui.graphics.drawscope.Stroke(stroke))
+        drawRect(color, topLeft = androidx.compose.ui.geometry.Offset(body, h * 0.3f), size = androidx.compose.ui.geometry.Size(nub, h * 0.4f))
+        val inner = body - stroke * 3
+        drawRect(color, topLeft = androidx.compose.ui.geometry.Offset(stroke * 1.5f, stroke * 1.5f), size = androidx.compose.ui.geometry.Size(inner * pct.coerceIn(0, 100) / 100f, h - stroke * 3))
+        if (charging) {
+            val bx = body / 2; val path = androidx.compose.ui.graphics.Path().apply {
+                moveTo(bx + 1.5.dp.toPx(), 0f); lineTo(bx - 3.dp.toPx(), h * 0.56f); lineTo(bx, h * 0.56f)
+                lineTo(bx - 1.5.dp.toPx(), h); lineTo(bx + 3.dp.toPx(), h * 0.42f); lineTo(bx, h * 0.42f); close()
+            }
+            drawPath(path, androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.9f).let { androidx.compose.ui.graphics.Color(0xFFFFC107) }, style = androidx.compose.ui.graphics.drawscope.Stroke(0f))
+            drawPath(path, androidx.compose.ui.graphics.Color(0xFFFFC107))
+        }
+    }
 }
