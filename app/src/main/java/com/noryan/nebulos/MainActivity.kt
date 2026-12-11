@@ -22,6 +22,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
+        com.noryan.nebulos.system.Sfx.load(this)
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         hideStatusBar()
@@ -31,6 +32,7 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) returnToRunningGame(intent)
         setContent { NebulosTheme { NebulosRoot(vm) } }
         watchForAccessGrant()
+        com.noryan.nebulos.system.DeviceSettings.applyDefaultsOnce(this)
     }
 
     /**
@@ -71,6 +73,13 @@ class MainActivity : ComponentActivity() {
             if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) vm.stepCategory(dir)
             return true
         }
+        // Menu sounds: a tick for the D-pad, a blip for A, a lower one for B (home screens only: games run in their own screens).
+        if (event.action == android.view.KeyEvent.ACTION_DOWN && vm.launchProgress.value == null) when (event.keyCode) {
+            android.view.KeyEvent.KEYCODE_DPAD_UP, android.view.KeyEvent.KEYCODE_DPAD_DOWN, android.view.KeyEvent.KEYCODE_DPAD_LEFT, android.view.KeyEvent.KEYCODE_DPAD_RIGHT ->
+                com.noryan.nebulos.system.Sfx.play(com.noryan.nebulos.system.Sfx.Kind.MOVE)
+            android.view.KeyEvent.KEYCODE_BUTTON_A -> if (event.repeatCount == 0) com.noryan.nebulos.system.Sfx.play(com.noryan.nebulos.system.Sfx.Kind.SELECT)
+            android.view.KeyEvent.KEYCODE_BUTTON_B -> if (event.repeatCount == 0) com.noryan.nebulos.system.Sfx.play(com.noryan.nebulos.system.Sfx.Kind.BACK)
+        }
         return super.dispatchKeyEvent(event)
     }
 
@@ -87,7 +96,7 @@ class MainActivity : ComponentActivity() {
         runCatching { com.noryan.nebulos.api.crash.NebulosCrashGuard.bringRunningGameToFront(this) }
     }
 
-    override fun onResume() { super.onResume(); vm.checkCrashes() }
+    override fun onResume() { super.onResume(); vm.checkCrashes(); com.noryan.nebulos.system.Kiosk.apply(this) }
 
     /** Debug builds only: `--es nebulos.debug.roots /a:/b` restricts the folder search to those roots (test hook). */
     private fun applyDebugRoots(i: android.content.Intent?) {

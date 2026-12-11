@@ -187,9 +187,10 @@ func pythonProcess(_ args: [String]) -> Process {
 }
 
 /// A short command whose whole output is wanted (JSON).
-func capture(_ args: [String], _ completion: @escaping (Int32, String) -> Void) {
+func capture(_ args: [String], env: [String: String] = [:], _ completion: @escaping (Int32, String) -> Void) {
     DispatchQueue.global().async {
         let p = pythonProcess(args)
+        if !env.isEmpty { p.environment = (p.environment ?? [:]).merging(env) { $1 } }
         let pipe = Pipe()
         p.standardOutput = pipe
         p.standardError = FileHandle.nullDevice
@@ -463,6 +464,7 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     let filesLabel = NSTextField(labelWithString: "")
     let freeLabel = NSTextField(labelWithString: "")
     let deviceHint = NSTextField(wrappingLabelWithString: "")
+    let connectGuide = NSTextField(wrappingLabelWithString: "")   // the walk-through for connecting a device, drawn over the empty right-hand pane
     let table = NSTableView()          // games on the Mac that are not in Nebulos yet
     let deviceTable = NSTableView()    // games in Nebulos on the device
     var left: [Game] = [], right: [Game] = []
@@ -491,6 +493,8 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
     let pathsPanel = NSView()
     var pathsMonitor: Any?
     let pathsButton = NSButton(title: "Paths", target: nil, action: nil)
+    let wirelessButton = NSButton(title: "Go wireless", target: nil, action: nil)
+    let updateButton = NSButton(title: "Send update", target: nil, action: nil)
 
     var serial: String { devices.indices.contains(devicePopup.indexOfSelectedItem) ? devices[devicePopup.indexOfSelectedItem].serial : "" }
     var device: Device? { devices.indices.contains(devicePopup.indexOfSelectedItem) ? devices[devicePopup.indexOfSelectedItem] : nil }
@@ -570,7 +574,15 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         devicePopup.action = #selector(devicePicked)
         storagePopup.target = self
         storagePopup.action = #selector(storageChanged)
-        let deviceMenus = NSStackView(views: [devicePopup, storagePopup])   // device and where its game data goes, side by side
+        wirelessButton.target = self
+        wirelessButton.action = #selector(goWireless)
+        wirelessButton.bezelStyle = .rounded
+        wirelessButton.isHidden = true   // (only while the device is on the cable: see deviceChanged)
+        updateButton.target = self
+        updateButton.action = #selector(sendUpdate)
+        updateButton.bezelStyle = .rounded
+        updateButton.isHidden = true
+        let deviceMenus = NSStackView(views: [devicePopup, storagePopup, updateButton, wirelessButton])   // device and where its game data goes, side by side
         deviceMenus.spacing = 8
         storagePopup.isHidden = true   // (only shown when there is a choice: see fillStorage)
         deviceHint.textColor = .systemRed
@@ -625,6 +637,18 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             return sc
         }
         let leftGridScroll = makeGrid(leftGrid), rightGridScroll = makeGrid(rightGrid)
+        connectGuide.font = appFont(14)
+        connectGuide.textColor = .white
+        connectGuide.isHidden = true
+        connectGuide.translatesAutoresizingMaskIntoConstraints = false
+        let guideHost = NSView()   // the guide sits in the right grid's own background, so it shows whenever that grid has no tiles
+        guideHost.addSubview(connectGuide)
+        NSLayoutConstraint.activate([
+            connectGuide.topAnchor.constraint(equalTo: guideHost.topAnchor, constant: 24),
+            connectGuide.leadingAnchor.constraint(equalTo: guideHost.leadingAnchor, constant: 24),
+            connectGuide.trailingAnchor.constraint(equalTo: guideHost.trailingAnchor, constant: -24),
+        ])
+        rightGrid.backgroundView = guideHost
         listScrolls = [leftScroll, rightScroll]; gridScrolls = [leftGridScroll, rightGridScroll]
         func heading(_ t: String) -> NSTextField { let l = NSTextField(labelWithString: t); l.font = appFont(14); return l }
         // Both columns start with a 26 pt bar: the left one's title, and over the right list the device menu, centered (it names the device whose games the list shows)
@@ -1111,6 +1135,69 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         })
     }
 
+    var connectionGuide = ""
+
+    /// The guide in a plain system font with room between lines and steps (the pixel font is hard to read at this length): the first line as a heading, each numbered step hanging under its number.
+    func styledGuide(_ text: String) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        let lines = text.components(separatedBy: "\n").filter { !$0.isEmpty }
+        for (i, line) in lines.enumerated() {
+            let numbered = line.range(of: #"^\d\.\s"#, options: .regularExpression) != nil
+            let para = NSMutableParagraphStyle()
+            para.lineSpacing = 4
+            para.paragraphSpacing = numbered ? 14 : 12
+            if numbered { para.headIndent = 26; para.firstLineHeadIndent = 0 }
+            let heading = i == 0 && lines.count > 1
+            let font = heading ? NSFont.systemFont(ofSize: 17, weight: .semibold) : NSFont.systemFont(ofSize: 15)
+            let a = NSMutableAttributedString(string: line + (i == lines.count - 1 ? "" : "\n"), attributes: [
+                .font: font, .paragraphStyle: para, .foregroundColor: heading ? brandOrange : NSColor(white: 0.92, alpha: 1)])
+            if numbered { a.addAttributes([.font: NSFont.systemFont(ofSize: 15, weight: .bold), .foregroundColor: brandOrange], range: NSRange(location: 0, length: 2)) }
+            out.append(a)
+        }
+        return out
+    }
+    var deviceWatch: Timer?
+
+    /// With no device the Nova may be unplugged, USB debugging may be off, or the Allow prompt on the device may be waiting: ask adb and say which step is next.
+    func loadConnectionGuide() {
+        capture(["connection"]) { _, text in
+            struct State: Decodable { let serial: String; let state: String }
+            struct Info: Decodable { let adb: Bool; let states: [State] }
+            let info = try? JSONDecoder().decode(Info.self, from: Data(text.utf8))
+            let steps = """
+            To connect your device (it only has to be done once):
+            1. On the device open Settings > About, and tap "Build number" seven times to turn on Developer options.
+            2. Open Settings > System > Developer options and switch on "USB debugging".
+            3. Plug the device into this Mac with a USB cable that carries data (some cables only charge). If the device asks for a USB mode, pick "File transfer".
+            4. On the device tap "Allow" when it asks "Allow USB debugging?" (tick "Always allow from this computer").
+            Once it is connected you can press "Go wireless" (next to the device name): after that the cable is optional while the device and this Mac are on the same Wi-Fi.
+            This list updates by itself when the device shows up.
+            """
+            if info == nil || info?.adb == false {
+                self.connectionGuide = "Accreator needs Android's adb tool and cannot find it. Install it (in Terminal: brew install --cask android-platform-tools, or download \"SDK Platform-Tools\" from developer.android.com and put it in ~/Library/Android/sdk/platform-tools), then press Refresh.\n\n" + steps
+            } else if let u = info?.states.first(where: { $0.state == "unauthorized" }) {
+                self.connectionGuide = "The device (\(u.serial)) is plugged in but waiting for you: unlock it and tap \"Allow\" on the \"Allow USB debugging?\" question (tick \"Always allow from this computer\"). If no question appears, unplug the cable, plug it in again, or switch USB debugging off and on in Developer options."
+            } else if let o = info?.states.first(where: { $0.state == "offline" }) {
+                self.connectionGuide = "The device (\(o.serial)) is plugged in but not answering: unplug the cable and plug it in again. If it stays offline, switch USB debugging off and on in Developer options."
+            } else if let o = info?.states.first {
+                self.connectionGuide = "adb sees \"\(o.serial)\" in the state \"\(o.state)\": unplug and plug it in again, then press Refresh."
+            } else {
+                self.connectionGuide = steps
+            }
+            if self.devices.isEmpty { self.deviceChanged() }
+        }
+    }
+
+    /// While there is no device, look again every few seconds (tapping Allow on the device makes no USB event).
+    func watchForDevice() {
+        deviceWatch?.invalidate(); deviceWatch = nil
+        guard devices.isEmpty else { return }
+        deviceWatch = Timer.scheduledTimer(withTimeInterval: 4.0, repeats: true) { [weak self] _ in
+            guard let self = self, self.running == nil else { return }
+            self.loadDevices(then: { if !self.devices.isEmpty && !Settings.roms.isEmpty { self.check() } })
+        }
+    }
+
     @objc func refreshDevices() { loadDevices(then: { if !Settings.roms.isEmpty { self.check() } }) }
 
     func loadDevices(then done: @escaping () -> Void) {
@@ -1120,7 +1207,10 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
             let models = self.devices.map { $0.model }
             self.devices.forEach { d in self.devicePopup.addItem(withTitle: models.filter { $0 == d.model }.count > 1 ? "\(d.model) (\(d.serial))" : d.model) }   // (the serial only tells two of the same model apart)
             if self.devices.isEmpty { self.devicePopup.addItem(withTitle: "no device: plug it in with USB") }
+            if !self.devices.isEmpty { self.connectionGuide = "" }
             self.deviceChanged()
+            if self.devices.isEmpty { self.loadConnectionGuide() }
+            self.watchForDevice()
             restyle(self.devicePopup); restyle(self.storagePopup)
             self.styleHeaderPopups()
             done()
@@ -1161,6 +1251,69 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
 
     var storageFree: Int64 { Settings.storage == "card" ? (device?.cardFreeBytes ?? 0) : (device?.freeBytes ?? 0) }
 
+    /// Switch the cabled device to Wi-Fi debugging; afterwards the cable can go and the device shows up by its address.
+    @objc func goWireless() { runWireless(ssid: "", password: "") }
+
+    func runWireless(ssid: String, password: String) {
+        guard !serial.isEmpty else { return }
+        wirelessButton.isEnabled = false
+        wirelessButton.title = "Connecting ..."
+        var args = ["wireless", "--serial", serial]
+        if !ssid.isEmpty { args += ["--ssid", ssid] }
+        capture(args, env: password.isEmpty ? [:] : ["NEBULOS_WIFI_PASSWORD": password]) { _, text in
+            struct R: Decodable { let ok: Bool; let message: String; let needsWifi: Bool? }
+            let r = try? JSONDecoder().decode(R.self, from: Data(text.utf8))
+            self.wirelessButton.isEnabled = true
+            self.wirelessButton.title = "Go wireless"
+            if r?.needsWifi == true, let creds = self.askWifi(retry: !ssid.isEmpty, note: r?.message ?? "") {
+                self.runWireless(ssid: creds.0, password: creds.1); return
+            }
+            if r?.needsWifi == true { return }   // (the user cancelled the Wi-Fi question)
+            self.alert(r?.ok == true ? "Wireless is on" : "Could not go wireless", r?.message ?? "No answer from the sync tool.")
+            self.refreshDevices()
+        }
+    }
+
+    /// The device is not on Wi-Fi: ask for the network to put it on (name and password; the password is passed on once and never stored).
+    func askWifi(retry: Bool, note: String) -> (String, String)? {
+        let a = NSAlert()
+        a.messageText = "Put the device on Wi-Fi"
+        a.informativeText = (retry ? note + "\n\n" : "") + "Type the name and password of the Wi-Fi network. Use the same network as this Mac. The password is sent to the device once and Accreator does not keep it. Leave the password empty for an open network."
+        let name = NSTextField(frame: NSRect(x: 0, y: 30, width: 280, height: 24)); name.placeholderString = "Network name"
+        if let cur = macWifiName() { name.stringValue = cur }
+        let pw = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24)); pw.placeholderString = "Password"
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 56)); box.addSubview(name); box.addSubview(pw)
+        a.accessoryView = box
+        a.addButton(withTitle: "Join"); a.addButton(withTitle: "Cancel")
+        a.window.initialFirstResponder = name.stringValue.isEmpty ? name : pw
+        guard a.runModal() == .alertFirstButtonReturn, !name.stringValue.isEmpty else { return nil }
+        return (name.stringValue, pw.stringValue)
+    }
+
+    /// The Wi-Fi network this Mac is on, when macOS says (it may not).
+    func macWifiName() -> String? {
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/networksetup"); p.arguments = ["-getairportnetwork", "en0"]
+        let pipe = Pipe(); p.standardOutput = pipe; p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return nil }
+        let t = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        guard let r = t.range(of: "Network: ") else { return nil }
+        return String(t[r.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Copy this Accreator's Nebulos app to the device; the device offers it under Settings > Software update.
+    @objc func sendUpdate() {
+        guard !serial.isEmpty else { return }
+        updateButton.isEnabled = false
+        updateButton.title = "Sending ..."
+        capture(["update", "--serial", serial, "--apk", Settings.apkPath]) { _, text in
+            struct R: Decodable { let ok: Bool; let message: String }
+            let r = try? JSONDecoder().decode(R.self, from: Data(text.utf8))
+            self.updateButton.isEnabled = true
+            self.updateButton.title = "Send update"
+            self.alert(r?.ok == true ? "Update sent" : "Could not send the update", r?.message ?? "No answer from the sync tool.")
+        }
+    }
+
     @objc func devicePicked() { deviceChanged(); if !Settings.roms.isEmpty { check() } }
 
     @objc func deviceChanged() {
@@ -1171,16 +1324,23 @@ final class Controller: NSObject, NSTableViewDataSource, NSTableViewDelegate, NS
         }
         guard let d = device else {
             flag(installedLabel, nil, "", ""); flag(filesLabel, nil, "", ""); freeLabel.stringValue = "-"; freeLabel.textColor = .secondaryLabelColor
-            deviceHint.stringValue = "No device: needs adb (Android platform-tools) and USB debugging switched on in the device's developer options."
-            deviceHint.isHidden = false
+            connectGuide.attributedStringValue = styledGuide(connectionGuide.isEmpty ? "Looking for a device ..." : connectionGuide)
+            connectGuide.isHidden = false
+            deviceHint.isHidden = true
             pathsButton.contentTintColor = brandOrange
+            wirelessButton.isHidden = true
+            updateButton.isHidden = true
             return
         }
+        connectGuide.isHidden = true
+        wirelessButton.isHidden = d.serial.contains(":")
+        updateButton.isHidden = !d.installed
         flag(installedLabel, d.installed, "YES", "NO: Install / Sync puts it on the device")
         flag(filesLabel, d.installed ? d.allFiles : nil, "ON", "OFF")
         freeLabel.stringValue = sizeText(d.freeBytes); freeLabel.textColor = .labelColor
         let problem = d.installed && !d.allFiles
         deviceHint.stringValue = problem ? "Switch All files access on for Nebulos in the device's settings (Apps > Nebulos > Permissions > All files access)." : ""
+        deviceHint.textColor = .systemRed
         deviceHint.isHidden = !problem
         pathsButton.contentTintColor = problem ? brandOrange : .white   // (orange when the panel holds something that needs attention)
         restyle(pathsPanel)

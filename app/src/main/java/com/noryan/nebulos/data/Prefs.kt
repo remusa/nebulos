@@ -27,6 +27,10 @@ class Prefs(ctx: Context) {
     var viewMode: String
         get() = if (sp.getString("view_mode", "art") == "list") "list" else "art"
         set(v) { sp.edit().putString("view_mode", v).apply() }
+    /** The depth effect (tilt parallax on the covers) is on. It costs battery, so it is off until the user turns it on. */
+    var depthView: Boolean
+        get() = sp.getBoolean("depth_view", false)
+        set(v) { sp.edit().putBoolean("depth_view", v).apply() }
     /** Selected content tab: 0 = GAMES, else a collection id. Resolved against the live collections on use (never trusted blindly). */
     var selectedTab: Long
         get() = sp.getLong("selected_tab", 0L)

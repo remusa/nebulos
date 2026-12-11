@@ -39,8 +39,6 @@ GAMES = {
     "Pokemon - Emerald Version.gba": ("GBA", "emerald", "rom"),
     "Pokemon - Ruby Version.gba": ("GBA", "ruby", "rom"),
     "Pokemon - FireRed Version.gba": ("GBA", "firered", "rom"),
-    "Super Smash Bros.z64": ("N64", "ssb", "rom"),
-    "Super Smash Bros Melee.ciso": ("GAMECUBE", "melee", "rom"),
     "Super Mario Bros 3.nes": ("NES", "smb3", "rom"),
     # Game Boy games: gb-recompiled translates each ROM to C (one library per game, prep_extra.GB_GAMES)
     "Pokemon - Red Version.gb": ("GB", "gb", "rom"),
@@ -59,6 +57,7 @@ GAMES = {
     "The Legend of Zelda - A Link Between Worlds.cci": ("N3DS", "albw", "rom"),
     "The Legend of Zelda - Ocarina of Time 3D.cci": ("N3DS", "azahar", "rom"),
     "The Legend of Zelda - Majora's Mask 3D.cci": ("N3DS", "azahar", "rom"),
+    "The Legend of Zelda - Triforce Heroes.cci": ("N3DS", "azahar", "rom"),
 }
 
 # More games, each run by its own core. Their cores were cut for a while on 2026-12-01 and are back (git tag pre-scope-cut-2026-12-01 is
@@ -204,7 +203,6 @@ IDS = {
     "gba:BPEE": "Pokemon - Emerald Version.gba",
     "gba:AXVE": "Pokemon - Ruby Version.gba",
     "gba:BPRE": "Pokemon - FireRed Version.gba",
-    "sha1:e2929e10fccc0aa84e5776227e798abc07cedabf": "Super Smash Bros.z64",
     "sha1:bb894d104c796f69ba16587eb66c0275f5c2fc02": "Super Mario Bros 3.nes",
     "sha1:ea9bcae617fdf159b045185467ae58b2e4a48b9a": "Pokemon - Red Version.gb",
     "sha1:d7037c83e1ae5b39bde3c30787637ba1d4c48ce2": "Pokemon - Blue Version.gb",
@@ -222,13 +220,14 @@ IDS = {
     "3ds:CTR-P-BZLE": "The Legend of Zelda - A Link Between Worlds.cci",
     "3ds:CTR-P-AQEE": "The Legend of Zelda - Ocarina of Time 3D.cci",
     "3ds:CTR-P-AJRE": "The Legend of Zelda - Majora's Mask 3D.cci",
+    "3ds:CTR-P-EA3E": "The Legend of Zelda - Triforce Heroes.cci",
+    "3ds:CTR-P-EA3P": "The Legend of Zelda - Triforce Heroes.cci",
     "disc:G2ME01": "Metroid Prime 2 - Echoes.ciso",
     "disc:RM3E01": "Metroid Prime 3 - Corruption.rvz",
     "disc:R3OE01": "Metroid - Other M.rvz",
     "disc:RMGE01": "Super Mario Galaxy.rvz",
     "disc:SB4E01": "Super Mario Galaxy 2.rvz",
     "disc:GMSE01": "Super Mario Sunshine.ciso",
-    "disc:GALE01": "Super Smash Bros Melee.ciso",
     "disc:GZ2E01": "The Legend of Zelda - Twilight Princess (GameCube).ciso",
     "disc:GZ2P01": "The Legend of Zelda - Twilight Princess (GameCube).ciso",
     "disc:GZ2J01": "The Legend of Zelda - Twilight Princess (GameCube).ciso",

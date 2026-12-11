@@ -12,7 +12,7 @@
 
 A game already copied (same file size and date, same device) is skipped; `--force` copies it again. The note of what was copied
 is `sync-state.json` in the work folder, and is forgotten when the app is installed with `install --fresh`."""
-import argparse, atexit, json, os, shutil, signal, subprocess, sys, threading, time
+import argparse, atexit, json, os, re, shutil, signal, subprocess, sys, threading, time
 from pathlib import Path
 
 import games as registry
@@ -102,13 +102,109 @@ def plan(roms, keys=None):
     return rows
 
 
+def cmd_connection(a):
+    """Why no device shows, for the app's walk-through: is adb there, and what state does adb report for anything plugged in (unauthorized = the device waits for its Allow tap)."""
+    if not Path(ADB).is_file():
+        print(json.dumps(dict(adb=False, states=[])))
+        return
+    adb(None, "start-server")
+    _, text, _ = adb(None, "devices")
+    states = []
+    for line in text.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) >= 2:
+            states.append(dict(serial=parts[0], state=parts[1]))
+    print(json.dumps(dict(adb=True, states=states)))
+
+
+WIRELESS_PORT = 5555
+
+
+def wifi_ip(serial):
+    """The device's Wi-Fi address (empty when it is not on a network)."""
+    _, text, _ = adb(serial, "shell", "ip -4 -o addr show wlan0")
+    m = re.search(r"inet (\d+\.\d+\.\d+\.\d+)/", text)
+    return m.group(1) if m else ""
+
+
+def reconnect_wireless():
+    """Try the addresses of devices that were switched to wireless before (silently; a device that is off or elsewhere just does not show)."""
+    for ip in state().get("wireless", []):
+        try:
+            subprocess.run([ADB, "connect", f"{ip}:{WIRELESS_PORT}"], capture_output=True, text=True, timeout=3)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def cmd_wireless(a):
+    """With the device on the cable: switch it to Wi-Fi debugging and connect to it by its address. After that the cable can go."""
+    serial = a.serial
+    if not serial or ":" in serial:
+        print(json.dumps(dict(ok=False, message="Plug the device in with the cable first: it is switched to wireless from there."))); return
+    ip = wifi_ip(serial)
+    ssid = a.ssid
+    if not ip and ssid:
+        # join the network from the cable first (the password comes in the environment, not on this command line)
+        pw = os.environ.get("NEBULOS_WIFI_PASSWORD", "")
+        adb(serial, "shell", "svc", "wifi", "enable")
+        # Android's shell refuses "cmd wifi connect-network" on this device, so the Nebulos app (the device owner) does the join
+        code, o, e = adb(serial, "shell", "am", "broadcast", "-n", f"{PACKAGE}/com.noryan.nebulos.system.JoinWifiReceiver", "--es", "ssid", ssid, "--es", "pw", pw)
+        if "result=1" not in o:
+            why = re.search(r'data="([^"]*)"', o)
+            print(json.dumps(dict(ok=False, needsWifi=True, message=f"The device could not join \"{ssid}\": {why.group(1) if why else (e or o)[:120]}"))); return
+        for _ in range(20):
+            time.sleep(1)
+            ip = wifi_ip(serial)
+            if ip:
+                break
+        if not ip:
+            adb(serial, "shell", "am", "broadcast", "-n", f"{PACKAGE}/com.noryan.nebulos.system.JoinWifiReceiver", "--es", "ssid", ssid, "--ez", "forget", "true")   # (do not keep a network that did not work)
+            print(json.dumps(dict(ok=False, needsWifi=True, message=f"The device could not join \"{ssid}\". Check the name and the password, and that the network is 2.4 GHz or 5 GHz and open to new devices. ({(o or e)[:120]})"))); return
+    if not ip:
+        print(json.dumps(dict(ok=False, needsWifi=True, message="The device is not on a Wi-Fi network. On it open Nebulos > Settings > Wi-Fi and join the same network as this Mac, then try again."))); return
+    adb(serial, "tcpip", WIRELESS_PORT)
+    time.sleep(2)
+    code, o, e = adb(None, "connect", f"{ip}:{WIRELESS_PORT}")
+    ok = "connected" in o.lower() and "cannot" not in o.lower() and "failed" not in o.lower()
+    if not ok:
+        print(json.dumps(dict(ok=False, message=f"Could not reach {ip}. Is this Mac on the same Wi-Fi network as the device? ({o or e})"))); return
+    st = state(); ips = st.get("wireless", [])
+    if ip not in ips:
+        ips.append(ip)
+    st["wireless"] = ips; save_state(st)
+    print(json.dumps(dict(ok=True, ip=ip, message=f"Connected over Wi-Fi at {ip}. The cable can be unplugged.")))
+
+
+def cmd_update(a):
+    """Copy the Nebulos app file to the device's update folder; Nebulos > Settings > Software update installs it (no cable needed afterwards)."""
+    apk = Path(a.apk)
+    if not apk.is_file():
+        print(json.dumps(dict(ok=False, message="The Nebulos app file is not there: " + str(apk)))); return
+    adb(a.serial, "shell", "mkdir", "-p", "/storage/emulated/0/_nebulos/update")
+    code, o, e = adb(a.serial, "push", str(apk), "/storage/emulated/0/_nebulos/update/nebulos.apk")
+    if code != 0:
+        print(json.dumps(dict(ok=False, message=f"Could not copy the update: {e or o}"))); return
+    print(json.dumps(dict(ok=True, message="The update is on the device. On it open Nebulos > Settings > Software update and choose Install.")))
+
+
 def cmd_devices(a):
+    reconnect_wireless()
     code, text, _ = adb(None, "devices")
     devs = []
+    usb_ids = set()
+    for line in text.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] == "device" and ":" not in parts[0]:
+            _, sn, _ = adb(parts[0], "shell", "getprop", "ro.serialno")
+            usb_ids.add(sn)
     for line in text.splitlines()[1:]:
         parts = line.split()
         if len(parts) >= 2 and parts[1] == "device":
             s = parts[0]
+            if ":" in s:                      # a wireless entry for a device the cable already shows: list it once
+                _, sn, _ = adb(s, "shell", "getprop", "ro.serialno")
+                if sn in usb_ids:
+                    continue
             _, model, _ = adb(s, "shell", "getprop", "ro.product.model")
             _, installed, _ = adb(s, "shell", "pm", "list", "packages", PACKAGE)
             _, files, _ = adb(s, "shell", "appops", "get", PACKAGE, "MANAGE_EXTERNAL_STORAGE")
@@ -177,6 +273,7 @@ def cmd_install(a):
         s = state()
         s.pop(a.serial or "", None)
         save_state(s)
+    setup_kiosk(a.serial)
     adb(a.serial, "shell", "am", "start", "-n", f"{PACKAGE}/com.noryan.nebulos.MainActivity")
     out("installed")
 
@@ -195,6 +292,25 @@ def adopt(serial, rows, mine):
             mine[r["key"]] = dict(size=r["size"], mtime=r["mtime"])
     if added:
         print(f"the device's game list already holds {added} of these games: they count as copied", file=sys.stderr, flush=True)   # (stderr: scan prints its JSON on stdout)
+
+
+def setup_kiosk(serial):
+    """Kiosk mode: Nebulos as the device owner (it then locks the screen to itself and manages Wi-Fi and Bluetooth). Only possible on a device with no accounts and
+    one user, so it is tried once at install and a refusal is only reported. Skipped for the trial app."""
+    if PACKAGE != "com.noryan.nebulos":
+        return
+    adb(serial, "shell", "appops", "set", PACKAGE, "WRITE_SETTINGS", "allow")      # (the in-game menu's Brightness row)
+    adb(serial, "shell", "pm", "grant", PACKAGE, "android.permission.WRITE_SECURE_SETTINGS")   # (the kiosk Refresh rate row: 60 / 120 Hz)
+    _, owners, _ = adb(serial, "shell", "dpm", "list-owners")
+    if PACKAGE in owners:
+        return
+    code, o, e = adb(serial, "shell", "dpm", "set-device-owner", f"{PACKAGE}/.system.NebulosAdminReceiver")
+    text = (o + " " + e).strip()
+    if "Success" in text:
+        out("  kiosk mode is on: Nebulos is the only screen (Settings > SYSTEM > KIOSK MODE turns it off)")
+    else:
+        why = "the device has an account on it (remove it, or set it up on a freshly reset device)" if "account" in text.lower() else text.splitlines()[0] if text else "refused"
+        out(f"  kiosk mode was not set up: {why}")
 
 
 def apk_stamp(apk):
@@ -227,18 +343,32 @@ def ensure_app(serial, apk):
         out("  switched on All files access for Nebulos")
     mine["_apk"] = apk_stamp(apk)
     save_state(st)
+    setup_kiosk(serial)
     adb(serial, "shell", "am", "start", "-n", f"{PACKAGE}/com.noryan.nebulos.MainActivity")
 
 
 def push_boxart(serial, src):
-    """The small box art (Accreator's boxart folder) goes onto the device, into the app's files: Nebulos's Box Art view reads it from there."""
+    """The small box art (Accreator's boxart folder) goes onto the device, into the app's files: Nebulos's Box Art view reads it from there.
+    The plain covers and each variant folder (square, square_clean) are sent one by one and counted afterwards, so a copy cut short (a full device) is reported, not silent."""
     if not src or not Path(src).is_dir():
         return
+    src = Path(src)
     dest = f"/storage/emulated/0/Android/data/{PACKAGE}/files/boxart"
     out("== box art ==")
     adb(serial, "shell", "mkdir", "-p", dest)
-    code, text, err = adb(serial, "push", f"{src}/.", dest)
-    out("  " + (text.splitlines()[-1] if text else err or "copied"))
+    problems = []
+    parts = [(src, dest)] + [(d, f"{dest}/{d.name}") for d in sorted(src.iterdir()) if d.is_dir()]
+    for local, remote in parts:
+        adb(serial, "shell", "mkdir", "-p", remote)
+        want = sum(1 for f in local.iterdir() if f.is_file())
+        for attempt in (1, 2):
+            code, text, err = adb(serial, "push", f"{local}/.", remote)
+            _, have, _ = adb(serial, "shell", f"ls -p '{remote}' | grep -v / | wc -l")
+            if have.strip().isdigit() and int(have) >= want:
+                break
+        else:
+            problems.append(f"{local.name if local != src else 'covers'}: {have.strip() or '?'} of {want} on the device" + (f" ({(err or text).splitlines()[0]})" if (err or text) else ""))
+    out("  " + ("copied" if not problems else "NOT ALL COPIED: " + "; ".join(problems)))
 
 
 class SyncMarker:
@@ -463,6 +593,9 @@ def main():
     p.add_argument("--package", default=PACKAGE)
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("devices").set_defaults(f=cmd_devices)
+    sub.add_parser("connection").set_defaults(f=cmd_connection)
+    s = sub.add_parser("update"); s.add_argument("--serial"); s.add_argument("--apk", required=True); s.set_defaults(f=cmd_update)
+    s = sub.add_parser("wireless"); s.add_argument("--serial"); s.add_argument("--ssid", default=""); s.set_defaults(f=cmd_wireless)
     s = sub.add_parser("scan"); s.add_argument("--roms", required=True); s.add_argument("--keys"); s.add_argument("--serial"); s.set_defaults(f=cmd_scan)
     s = sub.add_parser("install"); s.add_argument("--apk", required=True); s.add_argument("--serial"); s.add_argument("--fresh", action="store_true"); s.set_defaults(f=cmd_install)
     s = sub.add_parser("list"); s.add_argument("--roms", required=True); s.add_argument("--keys"); s.add_argument("--serial"); s.set_defaults(f=cmd_list)

@@ -3,15 +3,15 @@ dependencyResolutionManagement { repositories { google(); mavenCentral() } }
 rootProject.name = "Nebulos"
 include(":app", ":nebulos-api")
 
-// -Pnebulos.cores=primehack (or primehack,ph ...) includes only those cores; without it every core is included. Needed when only some of the
+// -Pnebulos.cores=azahar (or azahar,ph ...) includes only those cores; without it every core is included. Needed when only some of the
 // sibling *-src checkouts exist. app/build.gradle.kts reads the same property to link the matching modules.
 val wantedCores = providers.gradleProperty("nebulos.cores").orNull?.split(",")?.map { it.trim() }
 // Parked cores: the code stays in the tree but they are left out of the app (their games run emulated). Built only when named in
 // -Pnebulos.cores; to bring one back, remove it here and add its id to CoreBootstrap.CORE_IDS.
-val parkedCores = emptySet<String>()
+// mm3d (Majora ReMasked fork) parked 2026-12-11: Azahar is back (it runs Tri Force Heroes); both use org.citra.citra_emu + libcitra-android.so, so they cannot coexist.
+val parkedCores = setOf("mm3d")
 fun want(id: String) = if (wantedCores == null) id !in parkedCores else id in wantedCores
 // Each core agent adds its own line here when its module first builds:
-// include(":core-primehack")
 
 // :core-azahar (3DS). Azahar (Citra lineage, GPL-2.0-only): ../azahar-src/src/android (:app already a library) as a composite build.
 if (want("azahar")) include(":core-azahar")
@@ -20,13 +20,12 @@ if (want("azahar")) includeBuild("../azahar-src/src/android") {
     dependencySubstitution { substitute(module("org.azahar_emu:app")).using(project(":app")) }
 }
 
-// :core-primehack (GameCube/Wii, Metroid Prime trilogy). PrimeHack (shiiion/dolphin) via a local Nebulos-patched clone
-// (../primehack-romcore-src; made by core-primehack/tools/relocate_primehack.py + core-primehack/patches). Module coordinates
-// nebulos.primehack:app.
-if (want("primehack")) include(":core-primehack")
-if (want("primehack")) includeBuild("../primehack-romcore-src/Source/Android") {
-    name = "primehack"
-    dependencySubstitution { substitute(module("nebulos.primehack:app")).using(project(":app")) }
+// :core-mm3d (3DS, Majora's Mask 3D). Majora ReMasked (OTPR26 DekUI fork of Azahar, GPL-2.0-or-later) from ../mm3d-src (local branch
+// `nebulos-core`, never pushed): src/android :app is a library (Qt + Chaquopy + native). Build properties live in that build's gradle.properties.
+if (want("mm3d")) include(":core-mm3d")
+if (want("mm3d")) includeBuild("../mm3d-src/src/android") {
+    name = "mm3d"
+    dependencySubstitution { substitute(module("io.github.otpr26:mm3d-app")).using(project(":app")) }
 }
 
 // :core-dusklight (GameCube, The Legend of Zelda: Twilight Princess ONLY). Dusklight (CC0-1.0, decomp-based native port)
@@ -88,9 +87,6 @@ if (want("darkchronicle")) include(":recomp-common", ":core-darkchronicle")
 
 // :core-sly (PS2: the Sly Cooper trilogy via SafeHouse, ../safehouse-src, local only, no license file). Sources and libraries are staged by core-sly/stage.py. See core-sly/README-sly.md.
 if (want("sly")) include(":recomp-common", ":core-sly")
-
-// :core-melee (GameCube: Super Smash Bros. Melee via Melee Unlocked's Source Port, ../meleeunlocked-src, local only). Native libraries are staged by core-melee/stage.py. See core-melee/README-melee.md.
-if (want("melee")) include(":core-melee")
 
 // :core-ico (PS2, ICO). ico-pc (the ICO decomp + native SDL3/Vulkan port, MIT) from ../ico-pc (local branch `nebulos-local`, never pushed); its CMake build runs
 // from this module (needs a source-built DXC under ico-pc/tools/toolchain/deps/dxc, see core-ico/README-ico.md), SDL3 static from recomp-common.
@@ -215,10 +211,6 @@ if (want("firered")) include(":recomp-common", ":core-firered")
 // :core-gb (Game Boy / Game Boy Color: Pokemon Red/Blue/Yellow/Gold/Silver/Crystal, Super Mario Land 1 and 2, Link's Awakening DX): gb-recompiled from
 // ../gbrecomp-src (local branch nebulos-local, never pushed). Java/Kotlin only: each game's library is made on the player's Mac. See core-gb/README-gb.md.
 if (want("gb")) include(":recomp-common", ":core-gb")
-
-// :core-ssb (Nintendo 64, Super Smash Bros. US v1.0): BattleShip (JRickey, MIT; ../battleship-src, local branch nebulos-local, never pushed); native libs by
-// ../battleship-src/nebulos/build_native.sh. The game library is made on the player's Mac. See core-ssb/README-ssb.md.
-if (want("ssb")) include(":recomp-common", ":core-ssb")
 
 // :core-smb3 (NES, Super Mario Bros. 3): NESRecomp's cycle runtime (the engine in ../smb1-src, ../smb3-src for the rest; local, never pushed). The game library is made on
 // the player's Mac (smb3-src/nebulos/android). See core-smb3 sources.

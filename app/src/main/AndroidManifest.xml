@@ -9,6 +9,19 @@
     <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- Wi-Fi and Bluetooth screens (Settings > SYSTEM). In kiosk mode Nebulos is the device owner and grants itself these; none of them is the network permission. -->
+    <!-- The in-game menu's Brightness row writes the screen brightness (Accreator allows it at install: appops WRITE_SETTINGS). -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+    <!-- Kiosk mode: the Refresh rate row pins the screen's 60 / 120 Hz (the keys are secure settings; granted with: adb shell pm grant <pkg> android.permission.WRITE_SECURE_SETTINGS). -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.REORDER_TASKS" />
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
     <!-- Cores declare these with differing maxSdkVersion; the app's unrestricted declaration wins. -->
@@ -22,6 +35,8 @@
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
     </queries>
+
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         tools:replace="android:appCategory,android:isGame,android:name,android:icon,android:label,android:roundIcon,android:theme,android:allowBackup,android:supportsRtl"
@@ -42,6 +57,23 @@
         <activity android:name="org.citra.citra_emu.ui.main.MainActivity" tools:node="merge">
             <intent-filter tools:node="removeAll" />
         </activity>
+
+        <!-- Kiosk mode: Nebulos as the device owner (set up by Accreator). -->
+        <receiver
+            android:name=".system.NebulosAdminReceiver"
+            android:exported="true"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data android:name="android.app.device_admin" android:resource="@xml/device_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+
+        <receiver android:name=".system.UpdateResultReceiver" android:exported="false" />
+        <receiver android:name=".system.JoinWifiReceiver" android:exported="true" android:permission="android.permission.DUMP" />
+        <receiver android:name=".system.UpdatedReceiver" android:exported="false">
+            <intent-filter><action android:name="android.intent.action.MY_PACKAGE_REPLACED" /></intent-filter>
+        </receiver>
 
         <activity
             android:name=".MainActivity"
