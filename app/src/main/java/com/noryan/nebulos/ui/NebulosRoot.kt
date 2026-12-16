@@ -1,5 +1,8 @@
 package com.noryan.nebulos.ui
 
+import com.noryan.nebulos.api.ui.CoverGlow
+import com.noryan.nebulos.api.ui.glowRings
+import com.noryan.nebulos.api.ui.coverGlow
 import android.content.Intent
 import android.net.Uri
 import android.os.Environment
@@ -8,6 +11,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -310,8 +315,7 @@ private fun MainScreen(vm: MainViewModel, pickSave: () -> Unit) {
         if (scanning) Text("SCANNING $n", Modifier.padding(start = 18.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, maxLines = 1, softWrap = false)
     } }
     // The Timeline has the whole screen, so the selected game sits in its exact centre: what would take a slice off the top or bottom floats over it instead.
-    val viewMode by vm.viewMode.collectAsStateWithLifecycle()
-    val timelineShowing = viewMode == "timeline" && editor == null && !settingsOpen
+    val timelineShowing = editor == null && !settingsOpen
     Box(Modifier.fillMaxSize()) {
     Column(
         Modifier.fillMaxSize().onPreviewKeyEvent { e ->
@@ -319,7 +323,6 @@ private fun MainScreen(vm: MainViewModel, pickSave: () -> Unit) {
             false
         }
     ) {
-        TopTabs(vm)
         val notice by vm.crashNotice.collectAsStateWithLifecycle()
         notice?.let { (title, hint) ->
             Column {
@@ -331,7 +334,11 @@ private fun MainScreen(vm: MainViewModel, pickSave: () -> Unit) {
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 when {
                     editor != null -> CollectionEditorScreen(vm)
-                    settingsOpen -> Box(Modifier.fillMaxSize().padding(top = 28.dp)) { SettingsTab(vm, pickSave) }   // under the status cluster
+                    settingsOpen -> Column(Modifier.fillMaxSize()) {
+                        com.noryan.nebulos.api.ui.StatusHeader(MaterialTheme.typography.titleMedium.fontFamily!!, MaterialTheme.typography.titleMedium.fontSize,
+                            Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp))
+                        Box(Modifier.weight(1f).fillMaxWidth()) { SettingsTab(vm, pickSave) }
+                    }
                     tab == CollectionRules.GAMES_TAB -> GameList(vm, null)
                     else -> GameList(vm, tab)
                 }
@@ -341,86 +348,18 @@ private fun MainScreen(vm: MainViewModel, pickSave: () -> Unit) {
         if (!timelineShowing) bottomTabs(Modifier)
     }
     if (timelineShowing) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth()) { bottomTabs(Modifier) }
-    if (settingsOpen) Box(Modifier.align(Alignment.TopCenter).zIndex(2f).padding(8.dp)) { com.noryan.nebulos.api.ui.StatusCluster() }
     }
 }
 
-/** One line of the game list; [grouped] = it sits in a series tab, so the series part of its title is dropped. */
-private data class ListRow(val g: com.noryan.nebulos.data.GameEntity, val grouped: Boolean)
-
-/** A category tab across the top of the game list and the games under it. */
-private class Category(val name: String, val rows: List<ListRow>) {
-    /** Tab text: "The Legend of Zelda" -> "Zelda", "Super Mario" -> "Mario". */
-    val label: String get() = name.removePrefix("The Legend of ").removePrefix("Super ")
-}
-
-/** Series that fold into one heading in the list: title prefix -> heading. A series with a single game stays a plain line. */
-private val SERIES = listOf("metroid prime" to "Metroid Prime", "metroid - prime" to "Metroid Prime", "metroid" to "Metroid",   // (the first prefix that fits wins)
-    "the legend of zelda" to "The Legend of Zelda", "super mario" to "Super Mario",
-    "sly " to "Sly Cooper", "jak " to "Jak and Daxter", "ratchet " to "Ratchet & Clank",
-    "pokemon" to "Pokemon", "pokémon" to "Pokemon", "dark cloud" to "Dark Cloud", "god of war" to "God of War")
-
-/** A game's line inside its series heading: the series part before " - " is dropped ("The Legend of Zelda - A Link to the Past" -> "A Link to the Past"). */
-internal fun titleInSeries(title: String): String =
-    if (title.startsWith("super mario land", ignoreCase = true) || title.startsWith("super mario world 2", ignoreCase = true) || title.startsWith("metroid prime", ignoreCase = true)) title   // Land, Yoshi's Island and the Primes keep their whole name
-    else if (seriesOf(title) != null && " - " in title) title.substringAfter(" - ").trim().ifEmpty { title } else title
-
-/** Every PlayStation 2 game folds into this one heading, whatever its series. */
-private const val PS2_HEADING = "PS2"
-
-/** Sly, Jak and Ratchet keep their own heading even though they are PS2 games; every other PS2 game folds into [PS2_HEADING]. */
-private val PS2_SERIES = setOf("Sly Cooper", "Jak and Daxter", "Ratchet & Clank")
-
-private fun headingOf(g: com.noryan.nebulos.data.GameEntity): String? =
-    if (g.system == "PS2") seriesOf(g.title)?.takeIf { it in PS2_SERIES } ?: PS2_HEADING else seriesOf(g.title)
-
-/** The label shown above a collection in the Art grid (PS2 and the single games have none). */
-private val COLLECTION_LABELS = mapOf("The Legend of Zelda" to "The Legend of Zelda", "Metroid" to "Metroid", "Metroid Prime" to "Metroid Prime", "Super Mario" to "Super Mario",
-    "Pokemon" to "Pokémon", "Jak and Daxter" to "Jak and Daxter", "Ratchet & Clank" to "Ratchet & Clank", "Sly Cooper" to "Sly Cooper")
-
-/** A collection's tab text in the HUD bar: "The Legend of Zelda" -> "ZELDA", "Super Mario" -> "MARIO"; games outside any series -> "OTHER". */
-private fun artLabel(key: String): String = if (key.startsWith("\u0000")) "OTHER" else key.removePrefix("The Legend of ").removePrefix("Super ").uppercase()
-
-/** The collection a game belongs to in the Art grid: its series (PS2 games share one), else "other". */
-private fun collectionOf(g: com.noryan.nebulos.data.GameEntity): String = headingOf(g) ?: "\u0000other"
-
-/** The group of collections a game sits in: Metroid and Metroid Prime are one group; every other collection is its own; all the rest together. */
-private fun groupOf(g: com.noryan.nebulos.data.GameEntity): String = collectionOf(g).let { if (it == "Metroid Prime") "Metroid" else it }
-
-internal fun seriesOf(title: String): String? = SERIES.firstOrNull { title.startsWith(it.first, ignoreCase = true) }?.second
-
-private val OTHER_M = Regex("^metroid\\W*other\\W*m\\b", RegexOption.IGNORE_CASE)
-
-/** Where a title's series sits in the flat list: A-Z by series, (Other M sorts last inside Metroid, see categoriesOf). */
-internal fun listPlace(title: String): String = (seriesOf(title) ?: title).lowercase()
-
-/** Collections in order of importance; every other game comes after them. */
-private val PINNED_SERIES = listOf("The Legend of Zelda", "Metroid", "Metroid Prime", "Super Mario", "Pokemon", "Jak and Daxter", "Ratchet & Clank", "Sly Cooper", PS2_HEADING)
-
-/** The whole library as one raw list (no tabs): the collections in [PINNED_SERIES] order, then the rest (A-Z); each collection in release order. Full titles. */
-private fun categoriesOf(games: List<com.noryan.nebulos.data.GameEntity>): List<Category> {
-    fun rank(g: com.noryan.nebulos.data.GameEntity) = PINNED_SERIES.indexOf(headingOf(g)).let { if (it < 0) PINNED_SERIES.size else it }
-    val sorted = games.sortedWith(
-        compareBy<com.noryan.nebulos.data.GameEntity> { rank(it) }.thenBy { listPlace(it.title) }
-            .thenBy { if (OTHER_M.containsMatchIn(it.title)) 1 else 0 }      // Other M: below the other Metroid games
-            .thenBy { g -> seriesOf(g.title)?.let { ReleaseOrder.rank(it, g.title) } ?: 0 }
-            .thenBy { it.title.lowercase() }
-            .thenBy { if (it.system == "WIIU" || it.system == "SWITCH2") 1 else 0 })
-    return listOf(Category("All Games", sorted.map { ListRow(it, false) }))
-}
-
-/** The game list: the whole library ([collectionId] == null) or one collection's games. Same rows; A / tap opens the launch panel. */
+/** The home screen's games: the timeline with its box art, the only view. [collectionId] narrows it to one collection's games. */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun GameList(vm: MainViewModel, collectionId: Long?) {
-    val catStep by vm.catStep.collectAsStateWithLifecycle()
     val ctx = LocalContext.current
     val all by vm.games.collectAsStateWithLifecycle()
     val members by vm.members.collectAsStateWithLifecycle()
-    val collections by vm.collections.collectAsStateWithLifecycle()
     val tick by vm.prefsTick.collectAsStateWithLifecycle()
     val scanning by vm.scanning.collectAsStateWithLifecycle()
-    val launching by vm.launching.collectAsStateWithLifecycle()
     // A / tap on a game shows START (and RESUME when it has a save state) over its cover instead of launching at once.
     var launchFor by remember(collectionId) { mutableStateOf<Long?>(null) }
     var launchResume by remember(collectionId) { mutableStateOf(false) }
@@ -429,24 +368,8 @@ private fun GameList(vm: MainViewModel, collectionId: Long?) {
     BackHandler(enabled = launchFor != null) { launchFor = null }
     // Where each cover is on screen: the buttons are drawn over the opened game's.
     val tileCoords = remember { HashMap<Long, LayoutCoordinates>() }
-    // A game no installed core can run is not listed at all (the list shows only what can be played).
+    // A game no installed core can run is not listed at all (only what can be played).
     val games = (if (collectionId == null) all else CollectionRules.gamesOf(all, members[collectionId].orEmpty())).filter { vm.coreFor(it) != null }
-    val cols = collections.orEmpty()
-    // Series (see [seriesOf]) are tabs across the top; the selected tab's games are listed under them. Fewer than two tabs = a plain list.
-    val cats = remember(games, tick, all.size) { categoriesOf(games) }
-    var catSel by remember(collectionId) { mutableStateOf<String?>(null) }
-    val cat = cats.firstOrNull { it.name == catSel } ?: cats.firstOrNull()
-    val rows = cat?.rows.orEmpty()
-    // Shoulder buttons step the selected tab (stops at the ends). A press that happened before this list appeared is ignored.
-    val stepSeen = remember { intArrayOf(catStep.second) }
-    LaunchedEffect(catStep) {
-        if (catStep.second == stepSeen[0]) return@LaunchedEffect
-        stepSeen[0] = catStep.second
-        val i = cats.indexOfFirst { it === cat }
-        if (i < 0) return@LaunchedEffect
-        val to = (i + catStep.first).coerceIn(0, cats.lastIndex)
-        if (to != i) { launchFor = null; catSel = cats[to].name }
-    }
     if (collectionId == null && games.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text(if (scanning) "SCANNING..." else "NO GAMES YET\nRun the Nebulos Mac builder to add games.", textAlign = TextAlign.Center,
@@ -454,45 +377,19 @@ private fun GameList(vm: MainViewModel, collectionId: Long?) {
         }
         return
     }
-    // The View setting: the same games as names in a list, or as box art in a grid. The launch panel and the options then open in a sheet over the grid.
-    val viewMode = vm.viewMode.collectAsStateWithLifecycle().value
-    val boxMode = viewMode == "art" || viewMode == "timeline"
-    // Art view: one tab per collection, in the HUD bar; L1 / R1 step them. A collection's own games only are in the grid.
-    val artKeys = remember(rows) { rows.map { groupOf(it.g) }.distinct() }      // Metroid and Metroid Prime are one tab
-    val artSel by vm.artSel.collectAsStateWithLifecycle()
-    val artOn = viewMode == "art"
-    // The Timeline has one tab per collection that has a timeline (see [TIMELINE_SPECS]).
-    val tabKeys = if (viewMode == "timeline") artKeys.filter { it in TIMELINE_SPECS } else artKeys
-    val artKey = tabKeys.firstOrNull { it == artSel } ?: tabKeys.firstOrNull()
-    androidx.compose.runtime.DisposableEffect(boxMode, tabKeys, viewMode) {
-        vm.artTabs.value = if (boxMode && viewMode != "timeline") tabKeys.map { it to artLabel(it) } else emptyList()
-        onDispose { vm.artTabs.value = emptyList() }
-    }
-    val artStepSeen = remember { intArrayOf(catStep.second) }
-    LaunchedEffect(catStep) {
-        if (catStep.second == artStepSeen[0]) return@LaunchedEffect
-        artStepSeen[0] = catStep.second
-        if (!boxMode) return@LaunchedEffect
-        val i = tabKeys.indexOf(artKey)
-        if (i < 0) return@LaunchedEffect
-        val to = (i + catStep.first).coerceIn(0, tabKeys.lastIndex)
-        if (to != i) { launchFor = null; vm.artSel.value = tabKeys[to] }
-    }
-    val artRows = if (artOn && artKey != null) rows.filter { groupOf(it.g) == artKey } else rows
+    // One timeline for each series that has games here, Zelda above Metroid.
+    val specs = remember(games, tick) { TIMELINE_SPECS.filter { sp -> games.any(sp.owns) }.ifEmpty { listOf(ZELDA_TIMELINE) } }
     val depthMode = vm.depthMode.collectAsStateWithLifecycle().value
-    val showArt = vm.showArt.collectAsStateWithLifecycle().value
-    val depthOn = true      // the layered, zoomed covers always show; the tilt (ON) is the only difference
     val tileFocus = remember { HashMap<Long, FocusRequester>() }
     var lastTile by remember { mutableStateOf<Long?>(null) }
-    var focusedTitle by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(artKey) {
-        if (!artOn) return@LaunchedEffect
-        focusedTitle = null
-        rows.firstOrNull { groupOf(it.g) == artKey }?.let { r -> kotlinx.coroutines.delay(120); runCatching { tileFocus[r.g.id]?.requestFocus() } }
+    // Every selection on every screen glows in the colours of the last selected game's cover.
+    LaunchedEffect(lastTile, tick, games) {
+        val g = games.firstOrNull { it.id == lastTile } ?: return@LaunchedEffect
+        CoverGlow.set(ctx, edgeColors(BoxArt.loadCleanSquare(ctx, g) ?: BoxArt.loadSquare(ctx, g) ?: BoxArt.load(ctx, g)))
     }
     val sheetOpen = launchFor != null
     LaunchedEffect(sheetOpen) {
-        if (!sheetOpen && boxMode) lastTile?.let { id -> kotlinx.coroutines.delay(60); runCatching { tileFocus[id]?.requestFocus() } }
+        if (!sheetOpen) lastTile?.let { id -> kotlinx.coroutines.delay(60); runCatching { tileFocus[id]?.requestFocus() } }
     }
     fun openGame(g: GameEntity) {
         lastTile = g.id
@@ -501,59 +398,20 @@ private fun GameList(vm: MainViewModel, collectionId: Long?) {
         else { launchResume = vm.hasSaveState(ctx, g); launchFor = g.id }
     }
     Box(Modifier.fillMaxSize()) {
-    Column(Modifier.fillMaxSize()) {
-    if (cats.size > 1) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        cats.forEach { c ->
-            TabButton(c.label, selected = c === cat, modifier = Modifier.widthIn(min = 70.dp, max = 220.dp)) {
-                launchFor = null; catSel = c.name
+        // Pull down (touch) to reload the game list; the spinner shows while the scan runs.
+        androidx.compose.runtime.CompositionLocalProvider(LocalTileCoords provides tileCoords) {
+            PullToRefreshBox(isRefreshing = scanning, onRefresh = { vm.rescan() }, modifier = Modifier.fillMaxSize()) {
+                androidx.compose.runtime.CompositionLocalProvider(LocalDepthIdleOnly provides (depthMode == 0)) {
+                    TimelineView(specs, games, tick, tileFocus, onFocused = { lastTile = it.id }, onOpen = ::openGame)
+                }
             }
         }
-    }
-    // Pull the list down (touch) to reload the game list; the spinner shows while the scan runs.
-    androidx.compose.runtime.CompositionLocalProvider(LocalTileCoords provides tileCoords) {
-    PullToRefreshBox(isRefreshing = scanning, onRefresh = { vm.rescan() }, modifier = Modifier.weight(1f).fillMaxWidth()) {
-    if (viewMode == "timeline") androidx.compose.runtime.key(artKey) { androidx.compose.runtime.CompositionLocalProvider(LocalDepthIdleOnly provides (depthMode == 0)) { TimelineView(showArt, TIMELINE_SPECS.filterKeys { it in tabKeys }.values.toList().ifEmpty { listOf(ZELDA_TIMELINE) }, games, tick, tileFocus, focusedTitle, depthOn && showArt, onFocused = { focusedTitle = it.title; lastTile = it.id }, onOpen = ::openGame) } } else
-    if (boxMode) androidx.compose.runtime.key(artKey) { androidx.compose.runtime.CompositionLocalProvider(LocalDepthIdleOnly provides (depthMode == 0)) { BoxArtGrid(artRows, tick, launching, tileFocus, focusedTitle, depthOn, onFocused = { focusedTitle = it.title; lastTile = it.id }, onOpen = ::openGame) } } else
-    LazyColumn(Modifier.fillMaxSize()) {
-        if (launching) item { Text("PREPARING ROM...", Modifier.padding(16.dp), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium) }
-        if (collectionId != null && games.isEmpty()) item(key = "empty") {
-            FocusLine("NO GAMES - PRESS A TO EDIT", dim = true, onClick = { vm.editCollection(collectionId) })
+        // The buttons of the opened game, over its cover (focus stays on them; B or a tap elsewhere closes).
+        if (sheetOpen) {
+            val sg = games.firstOrNull { it.id == launchFor }
+            if (sg != null) CoverButtons(sg.id, tileCoords, launchResume, launchFocus, onClose = { launchFor = null },
+                onResume = { launchFor = null; vm.launch(ctx, sg) }, onStart = { launchFor = null; vm.launch(ctx, sg, fresh = launchResume) })
         }
-        items(rows, key = { it.g.id }) { row ->
-            val g = row.g
-            val sys = sysOf(g)
-            val core = remember(g, tick, all.size, g.coreOverride) { vm.coreFor(g) }
-            // Opens the launch panel under the game (a game with no core just launches, which explains why it can't).
-            val open = {
-                if (launchFor == g.id) launchFor = null
-                else if (core == null) { launchFor = null; vm.launch(ctx, g) }
-                else { launchResume = vm.hasSaveState(ctx, g); launchFor = g.id }
-            }
-            Column {
-                FocusLine(
-                    (if (g.favorite) "* " else "") + (if (row.grouped && g.system != "PS2") titleInSeries(g.title) else g.title) + if (core == null) " (NO CORE)" else "",
-                    Modifier.onPreviewKeyEvent { e ->
-                        // A acts on key up, like a tap; the press itself is consumed so the line does not also see it as a click.
-                        if (e.key == Key.ButtonA) { if (e.type == KeyEventType.KeyUp) open(); true } else false
-                    },
-                    dim = core == null,
-                    tint = null,
-                    onClick = open
-                )
-                if (launchFor == g.id) LaunchPanel(launchResume, launchFocus,
-                    onResume = { launchFor = null; vm.launch(ctx, g) }, onStart = { launchFor = null; vm.launch(ctx, g, fresh = launchResume) })
-            }
-        }
-    }
-    }
-    }
-    }
-    // Box Art and Timeline: the buttons of the opened game, over its cover (focus stays on them; B or a tap elsewhere closes).
-    if (boxMode && sheetOpen) {
-        val sg = games.firstOrNull { it.id == launchFor }
-        if (sg != null) CoverButtons(sg.id, tileCoords, launchResume, launchFocus, onClose = { launchFor = null },
-            onResume = { launchFor = null; vm.launch(ctx, sg) }, onStart = { launchFor = null; vm.launch(ctx, sg, fresh = launchResume) })
-    }
     }
 }
 
@@ -584,92 +442,69 @@ private fun CoverButtons(
         val h = with(density) { r.height.toDp() }
         Column(
             Modifier.offset { androidx.compose.ui.unit.IntOffset(r.left.toInt(), r.top.toInt()) }.size(w, h)
-                .clip(RoundedCornerShape(8.dp)).background(Color(0xB3000000))
+                .clip(RoundedCornerShape(COVER_RADIUS)).background(Color(0xB3000000))
                 .focusProperties { exit = { FocusRequester.Cancel } }.focusGroup()
                 .pointerInput(Unit) { detectTapGestures { } }.padding(horizontal = w * 0.1f),
-            verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
         ) {
-            androidx.compose.runtime.CompositionLocalProvider(com.noryan.nebulos.ui.components.LocalMonoMenu provides true) {
-                // The first button is the one that continues: RESUME with a save state, else START.
-                if (resume) OptionButton("RESUME", Modifier.fillMaxWidth().focusRequester(launchFocus), onClick = onResume)
-                OptionButton("START", Modifier.fillMaxWidth().then(if (resume) Modifier else Modifier.focusRequester(launchFocus)), onClick = onStart)
-            }
-        }
-    }
-}
-
-/** RESUME (only with a save state) / START in one row, under a game's line in the list. */
-@Composable
-private fun LaunchPanel(resume: Boolean, launchFocus: FocusRequester, onResume: () -> Unit, onStart: () -> Unit) {
-    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopStart) {
-        Row(Modifier.padding(start = 16.dp, top = 4.dp, bottom = 10.dp, end = 16.dp).widthIn(max = 600.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             // The first button is the one that continues: RESUME with a save state, else START.
-            if (resume) OptionButton("RESUME", Modifier.weight(1f).focusRequester(launchFocus), onClick = onResume)
-            OptionButton("START", Modifier.weight(1f).then(if (resume) Modifier else Modifier.focusRequester(launchFocus)), onClick = onStart)
+            if (resume) CoverButton("RESUME", Modifier.focusRequester(launchFocus), onResume)
+            CoverButton("START", if (resume) Modifier else Modifier.focusRequester(launchFocus), onStart)
         }
     }
 }
 
-/** A setting with a few choices side by side in one pill, the chosen one filled orange (the same control as Accreator's View setting). */
+/** A button on a game's cover: black with white text; the focused one has the selected game's glowing border, in the same colours. */
+@Composable
+private fun CoverButton(text: String, modifier: Modifier, onClick: () -> Unit) {
+    val src = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val focused by src.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(8.dp)
+    Box(
+        modifier.fillMaxWidth()
+            .coverGlow(focused)
+            .clip(shape).background(Color(0xFF0B0B0E))
+            .border(androidx.compose.foundation.BorderStroke(2.dp, if (focused) Color.Transparent else Color(0xFF2A2A31)), shape)
+            .clickable(interactionSource = src, indication = null, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 11.dp),
+        contentAlignment = Alignment.Center,
+    ) { Text(text, style = MaterialTheme.typography.titleSmall, color = Color.White, maxLines = 1) }
+}
+
+/** A setting with a few choices side by side in one pill, the chosen one outlined; only the one under the cursor is in coverglow. */
 @Composable
 internal fun SegmentedRow(label: String, options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
     val pill = RoundedCornerShape(8.dp)
-    Row(Modifier.fillMaxWidth().heightIn(min = SettingRowHeight).padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth()
+        .heightIn(min = SettingRowHeight).padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
-        Row(Modifier.clip(pill).background(Color(0xFF1B1B20)).border(androidx.compose.foundation.BorderStroke(2.dp, Color(0xFF2A2A31)), pill)) {
+        // The selector's own border is drawn behind the options, so the chosen one's outline lies on top of it, unbroken.
+        Row(Modifier.background(Color(0xFF1B1B20), pill).drawBehind {
+            val line = 2.dp.toPx()
+            drawRoundRect(Color(0xFF2A2A31), topLeft = androidx.compose.ui.geometry.Offset(line / 2, line / 2), size = androidx.compose.ui.geometry.Size(size.width - line, size.height - line),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(8.dp.toPx() - line / 2), style = androidx.compose.ui.graphics.drawscope.Stroke(line))
+        }) {
             options.forEachIndexed { i, text ->
                 val src = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
                 val focused by src.collectIsFocusedAsState()
                 val on = i == selected
-                Text(text, Modifier.background(if (on) Color(0xFFFF6B4A) else Color.Transparent)
-                    .border(androidx.compose.foundation.BorderStroke(if (focused) 3.dp else 0.dp, if (focused) Color.White else Color.Transparent), pill)
+                Text(text, Modifier.coverGlow(focused, reach = 8.dp)
+                    .border(androidx.compose.foundation.BorderStroke(2.dp, if (on && !focused) Color(0xFF8A8A93) else Color.Transparent), pill)
                     .onPreviewKeyEvent { e -> if (e.key == Key.ButtonA) { if (e.type == KeyEventType.KeyUp) onSelect(i); true } else false }
                     .clickable(interactionSource = src, indication = null) { onSelect(i) }
                     .padding(horizontal = 18.dp, vertical = 8.dp),
-                    style = MaterialTheme.typography.titleSmall, color = if (on) Color(0xFF14080A) else Color(0xFFE6E6EA), maxLines = 1)
+                    style = MaterialTheme.typography.titleSmall, color = if (on || focused) Color.White else Color(0xFF8A8A93), maxLines = 1)
             }
         }
     }
 }
 
-/** The Art view: the games as square covers (the CLEAN set: no system marking), four across; the focused game's name floats over the bottom edge. */
-@Composable
-private fun BoxArtGrid(rows: List<ListRow>, tick: Int, launching: Boolean, tileFocus: HashMap<Long, FocusRequester>, focusedTitle: String?, depth: Boolean, onFocused: (GameEntity) -> Unit, onOpen: (GameEntity) -> Unit) {
-    val ctx = LocalContext.current
-    val tilt = if (!LocalDepthIdleOnly.current) rememberTilt() else remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }     // the sensor runs only while the Depth view is on screen
-    // The grid fills the whole area down to the screen edge; the focused game's name floats over its bottom edge.
-    Box(Modifier.fillMaxSize()) {
-        LazyVerticalGrid(GridCells.Fixed(4), Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 40.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (launching) item(span = { GridItemSpan(maxLineSpan) }) { Text("PREPARING ROM...", Modifier.padding(4.dp), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium) }
-            // Same order as the list (collections, each in release order). A new collection starts on a new line; a bigger gap separates the groups of collections.
-            var prev: ListRow? = null
-            for (row in rows) {
-                val before = prev
-                prev = row
-                val newCollection = before == null || collectionOf(before.g) != collectionOf(row.g)
-                if (before != null && newCollection) {
-                    val wide = groupOf(before.g) != groupOf(row.g)
-                    item(key = "break-${row.g.id}", span = { GridItemSpan(maxLineSpan) }) { Spacer(Modifier.fillMaxWidth().height(if (wide) 16.dp else 0.dp)) }
-                }
-                item(key = row.g.id) {
-                    val g = row.g
-                    // The clean square; a game without one falls back to the marked square, then the plain cover.
-                    val art = remember(g.id, tick) { BoxArt.loadCleanSquare(ctx, g) ?: BoxArt.loadSquare(ctx, g) ?: BoxArt.load(ctx, g) }
-                    // Depth view: a game with both layers floats its logo over its art as the Nova tilts; any other game shows its flat cover.
-                    val layers = if (depth) remember(g.id, tick) { BoxArt.loadDepth(ctx, g) } else null
-                    CoverTile(g, art, Modifier.focusRequester(tileFocus.getOrPut(g.id) { FocusRequester() }), { onFocused(g) }, { onOpen(g) }, layers, tilt)
-                }
-            }
-        }
-        if (!focusedTitle.isNullOrEmpty()) Text(focusedTitle.uppercase(), Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = 0.72f)).padding(horizontal = 16.dp, vertical = 4.dp),
-            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, textAlign = TextAlign.Center)
-    }
-}
+/** How far every coverglow colour is mixed toward white. */
+private const val GLOW_LIGHTEN = 0.22f
 
 /**
  * Like a TV's ambient backlight: the colours along the cover's edge, as nine stops round it clockwise from the right-hand edge (right, bottom-right, bottom, bottom-left, left, top-left, top,
- * top-right, right again), each brightened so it glows. Null (a plain white halo) when the game has no art.
+ * top-right, right again), each brightened and lightened toward white so it glows. Null (a plain white halo) when the game has no art.
  */
 private fun edgeColors(art: ImageBitmap?): List<Color>? {
     val src = art?.asAndroidBitmap() ?: return null
@@ -687,63 +522,76 @@ private fun edgeColors(art: ImageBitmap?): List<Color>? {
         if (c == 0) return Color.White
         val hsv = FloatArray(3)
         android.graphics.Color.RGBToHSV((r / c).toInt(), (g / c).toInt(), (b / c).toInt(), hsv)
-        hsv[1] = (hsv[1] * 1.15f).coerceAtMost(1f); hsv[2] = hsv[2].coerceIn(0.8f, 1f)
-        return Color(android.graphics.Color.HSVToColor(hsv))
+        hsv[1] = (hsv[1] * 1.15f).coerceAtMost(1f); hsv[2] = hsv[2].coerceIn(0.92f, 1f)
+        return androidx.compose.ui.graphics.lerp(Color(android.graphics.Color.HSVToColor(hsv)), Color.White, GLOW_LIGHTEN)
     }
     val m = n / 2; val e = n - 1
     val right = avg(e, m); val br = avg(e, e); val bottom = avg(m, e); val bl = avg(0, e); val left = avg(0, m); val tl = avg(0, 0); val top = avg(m, 0); val tr = avg(e, 0)
     return listOf(right, br, bottom, bl, left, tl, top, tr, right)
 }
 
-/** The focused Timeline game's halo: a soft white glow (rings, each wider and fainter) that slowly breathes, and small flecks, each in the colour of the border where it starts, that rise (some behind the cover, some in front of it) and fade out of it now and then. */
+/** The focused Timeline game's halo: a soft glow (rings, each wider and fainter) of a steady size and brightness, and small god rays that come out from behind the cover, each in the colour of the border where it leaves, slowly swaying and breathing. */
 @Composable
-private fun HealingGlow(fade: Float, edge: List<Color>?, front: Boolean = false) {
+private fun HealingGlow(fade: Float, edge: List<Color>?) {
     val tr = androidx.compose.animation.core.rememberInfiniteTransition(label = "glow")
-    val drift by tr.animateFloat(0f, 1f, androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(7000, easing = androidx.compose.animation.core.LinearEasing)), label = "drift")
-    val pulse by tr.animateFloat(0f, 1f, androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(3200, easing = androidx.compose.animation.core.FastOutSlowInEasing), androidx.compose.animation.core.RepeatMode.Reverse), label = "pulse")
-    // Every selection draws its own random flecks (this composable enters the composition each time a game is selected): where each one starts on the tile's edge,
-    // when in its life it begins, how fast it goes (whole loops, so the 7 s cycle has no jump) and how big it is.
-    val flecks = remember {
+    val drift by tr.animateFloat(0f, 6.2832f, androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(7000, easing = androidx.compose.animation.core.LinearEasing)), label = "drift")
+    // Every selection draws its own rays (this composable enters the composition each time a game is selected): evenly round the cover with some jitter.
+    val rays = remember {
         val r = java.util.Random()
-        List(if (front) 8 else 10) { floatArrayOf(r.nextFloat(), r.nextFloat() * 6.2832f, (1 + r.nextInt(2)).toFloat(), if (front) 0.55f + r.nextFloat() * 0.45f else 0.85f + r.nextFloat() * 0.3f, r.nextFloat()) }   // phase, angle, speed, edge distance, size
+        List(RAY_COUNT) { floatArrayOf((it + 0.7f * r.nextFloat()) * 6.2832f / RAY_COUNT, (if (it % 3 == 0) 0.085f + 0.045f * r.nextFloat() else 0.025f + 0.03f * r.nextFloat()), 0.5f + 0.5f * r.nextFloat(), r.nextFloat() * 6.2832f, (1 + r.nextInt(2)).toFloat()) }   // angle, half width (radians), length, phase, speed (whole loops, so the 7 s cycle has no jump)
     }
     androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
         val w = size.width; val h = size.height
-        val glow = (0.55f + 0.4f * pulse) * fade
-        val steps = if (front) 0 else 46      // the front layer is only flecks (the glow itself stays behind the cover)
-        for (k in 1..steps) {
-            val t = k / steps.toFloat()
-            val grow = 0.62.dp.toPx() * k
-            val ring = if (edge == null) androidx.compose.ui.graphics.SolidColor(Color.White) else androidx.compose.ui.graphics.Brush.sweepGradient(*edge.mapIndexed { n, c -> n / (edge.size - 1f) to c }.toTypedArray(), center = androidx.compose.ui.geometry.Offset(w / 2f, h / 2f))
-            drawRoundRect(ring, topLeft = androidx.compose.ui.geometry.Offset(-grow, -grow), size = androidx.compose.ui.geometry.Size(w + grow * 2, h + grow * 2),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(6.dp.toPx() + grow), alpha = glow * 0.6f * (1f - t) * (1f - t), style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.6.dp.toPx()))
-        }
-        // Flecks: each starts on the edge of the tile, drifts up and outward, and fades in and out over its life (whole loops, so the 7 s cycle has no jump)
-        for (f in flecks) {
-            val life = (drift * f[2] + f[0]) % 1f
-            val a = f[1]
-            val x = w / 2f + kotlin.math.cos(a) * w * 0.52f * f[3] + kotlin.math.cos(a) * life * w * 0.18f
-            val y = h / 2f + kotlin.math.sin(a) * h * 0.52f * f[3] - life * h * 0.30f + kotlin.math.sin(a) * life * h * 0.08f
-            val alpha = (kotlin.math.sin(Math.PI * life).toFloat()).let { it * it } * 0.95f * fade
-            val r = (0.7f + f[4] * 0.7f).dp.toPx()
-            // the colour of the part of the border the fleck leaves from: the same clockwise stops as the halo (angle 0 = right)
+        val mid = androidx.compose.ui.geometry.Offset(w / 2f, h / 2f)
+        for (ray in rays) {
+            val swing = kotlin.math.sin(drift * ray[4] + ray[3])
+            val a = ray[0] + 0.035f * swing
+            // how far the cover's (square) edge is from the middle in this direction, and how far past it the ray reaches
+            val atEdge = (w / 2f) / maxOf(kotlin.math.abs(kotlin.math.cos(a)), kotlin.math.abs(kotlin.math.sin(a)))
+            val end = atEdge + w * RAY_REACH * ray[2] * (0.85f + 0.15f * swing)
             val col = if (edge == null) Color.White else {
                 val pos = (((a / 6.2832f) % 1f) + 1f) % 1f * (edge.size - 1)
                 val i0 = pos.toInt().coerceAtMost(edge.size - 2)
                 androidx.compose.ui.graphics.lerp(edge[i0], edge[i0 + 1], pos - i0)
             }
-            if (front) {      // a fleck in front of the cover gets a soft drop shadow (two dark discs, a little down and right, the wider one fainter)
-                drawCircle(Color.Black, r * 2.2f, androidx.compose.ui.geometry.Offset(x + 1.2.dp.toPx(), y + 1.8.dp.toPx()), alpha = alpha * 0.22f)
-                drawCircle(Color.Black, r * 1.5f, androidx.compose.ui.geometry.Offset(x + 0.8.dp.toPx(), y + 1.2.dp.toPx()), alpha = alpha * 0.45f)
+            val strength = fade * (0.75f + 0.25f * kotlin.math.sin(drift * ray[4] + ray[3] * 2f))
+            // a wide faint beam with a narrower, brighter one inside it: soft sides without a blur
+            for ((spread, alpha) in listOf(1.7f to 0.12f, 0.8f to 0.22f)) {
+                val half = ray[1] * spread
+                val far = end / kotlin.math.cos(half)
+                val beam = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(mid.x, mid.y)
+                    lineTo(mid.x + kotlin.math.cos(a - half) * far, mid.y + kotlin.math.sin(a - half) * far)
+                    lineTo(mid.x + kotlin.math.cos(a + half) * far, mid.y + kotlin.math.sin(a + half) * far)
+                    close()
+                }
+                drawPath(beam, androidx.compose.ui.graphics.Brush.radialGradient(
+                    0f to col.copy(alpha = alpha * strength), atEdge / far to col.copy(alpha = alpha * strength), 1f to col.copy(alpha = 0f), center = mid, radius = far))
             }
-            drawCircle(col, r, androidx.compose.ui.geometry.Offset(x, y), alpha = alpha)
         }
+        glowRings(46 * 0.62.dp.toPx(), COVER_RADIUS.toPx(), CoverGlow.STRENGTH * fade)
+        // the rings are thinnest right at the cover, which reads as a dark hairline: a solid band there (half of it under the cover) joins the glow to the art
+        val join = if (edge == null) androidx.compose.ui.graphics.SolidColor(Color.White)
+        else androidx.compose.ui.graphics.Brush.sweepGradient(*edge.mapIndexed { n, c -> n / (edge.size - 1f) to c }.toTypedArray(), center = mid)
+        drawRoundRect(join, cornerRadius = androidx.compose.ui.geometry.CornerRadius(COVER_RADIUS.toPx()), alpha = 0.75f * fade, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 4.dp.toPx()))
     }
 }
 
+/** The corner radius of the covers on the home screen (and of what is drawn on or round them). */
+private val COVER_RADIUS = 22.dp
+
+private const val RAY_COUNT = 12
+private const val RAY_REACH = 0.24f     // the longest ray, past the cover's edge, as a part of the cover's width
+
+/** From one cover's left edge to the next one's, in cover widths: the gap between them is half a cover. */
+private const val COL_STEP = 1.5f
+
+/** How large the timeline is drawn (the stars behind it are not affected): below 1 the camera stands further from it. */
+private const val CAMERA_ZOOM = 0.9f
+
 /**
  * One place on the Zelda timeline: [keys] are fragments of the game titles that sit here (a leading "=" = the whole title; empty = a blank placeholder for a game that is not in the
- * library yet; two or more = a stack of games the user flips through with up / down); [col]/[row] its cell (columns are 1.375 tiles apart, the line runs through the 0.375-tile gap).
+ * library yet; two or more = a stack of games the user flips through with up / down); [col]/[row] its cell (columns are [COL_STEP] tiles apart, the line runs through the gap between them).
  */
 private class TimelineNode(val keys: List<String>, val col: Float, val row: Int)
 /** A [TimelineNode] with the number of the timeline it is on (0 = the top one). */
@@ -782,20 +630,58 @@ private val METROID_TIMELINE = TimelineSpec(
     (0..8).map { it to it + 1 },
     { it.title.contains("metroid", ignoreCase = true) })
 
-/** The collections that have a Timeline, by tab key (see [groupOf]). */
-private val TIMELINE_SPECS = mapOf("The Legend of Zelda" to ZELDA_TIMELINE, "Metroid" to METROID_TIMELINE)
+/** The series that have a Timeline, top to bottom. */
+private val TIMELINE_SPECS = listOf(ZELDA_TIMELINE, METROID_TIMELINE)
 
 /**
  * The Timeline view (Zelda games only for now): the games in the order of the Zelda timeline from left to right, joined by white lines (one tile long) that draw outward,
  * left to right, when the view opens. After Ocarina of Time the line splits into three (Wind Waker up, A Link to the Past straight on, Majora's Mask down), all three
  * in one column. The strip is wider than the screen: it scrolls sideways as the focus moves. A stack of games shares one place: up / down flips through it.
  */
-/** Deep-space backdrop for the Timeline: pure black and three layers of stars that drift slower than the strip (parallax) and twinkle. */
+/**
+ * Darkens what is drawn (the covers and their lines, not the stars behind them) away from the selected game, which is always in the middle of the screen:
+ * nothing at the edges of its square ([selected] wide), [EDGE_SHADE] black at the edges of the screen.
+ */
+private fun Modifier.edgeShade(selected: androidx.compose.ui.unit.Dp): Modifier = this
+    .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }      // a layer of its own, so SrcAtop below only touches its pixels
+    .drawWithContent {
+        drawContent()
+        val w = size.width; val h = size.height
+        val half = selected.toPx() / 2f
+        val l = w / 2f - half; val r = w / 2f + half; val t = h / 2f - half; val b = h / 2f + half
+        val none = Color.Transparent; val dark = Color.Black.copy(alpha = EDGE_SHADE)
+        fun o(x: Float, y: Float) = androidx.compose.ui.geometry.Offset(x, y)
+        // one four-cornered piece for each side of the square, out to that side of the screen; they meet on the lines from corner to corner
+        fun side(a: androidx.compose.ui.geometry.Offset, b1: androidx.compose.ui.geometry.Offset, c: androidx.compose.ui.geometry.Offset, d: androidx.compose.ui.geometry.Offset, brush: androidx.compose.ui.graphics.Brush) =
+            drawPath(androidx.compose.ui.graphics.Path().apply { moveTo(a.x, a.y); lineTo(b1.x, b1.y); lineTo(c.x, c.y); lineTo(d.x, d.y); close() }, brush, blendMode = androidx.compose.ui.graphics.BlendMode.SrcAtop)
+        side(o(0f, 0f), o(l, t), o(l, b), o(0f, h), androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(dark, none), startX = 0f, endX = l))
+        side(o(w, 0f), o(r, t), o(r, b), o(w, h), androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(none, dark), startX = r, endX = w))
+        side(o(0f, 0f), o(w, 0f), o(r, t), o(l, t), androidx.compose.ui.graphics.Brush.verticalGradient(listOf(dark, none), startY = 0f, endY = t))
+        side(o(0f, h), o(w, h), o(r, b), o(l, b), androidx.compose.ui.graphics.Brush.verticalGradient(listOf(none, dark), startY = b, endY = h))
+    }
+
+private const val EDGE_SHADE = 0.8f
+
+/** How far from the middle line (1 = the top or bottom edge) the stars start to dim, and where they would be fully black. */
+private const val STAR_COUNT = 138
+private const val STAR_FADE_FROM = 0.4f
+private const val STAR_FADE_TO = 0.92f
+
+/** Deep-space backdrop for the Timeline: pure black and three layers of stars that drift slower than the strip (parallax) and twinkle. Every other star is white; the rest each have one of the coverglow colours of the games' covers. They fade to black toward the top and bottom of the screen. */
 @Composable
-private fun SpaceBackdrop(scroll: androidx.compose.foundation.ScrollState, extraTop: androidx.compose.ui.unit.Dp = 0.dp) {
+private fun SpaceBackdrop(scroll: androidx.compose.foundation.ScrollState, extraTop: androidx.compose.ui.unit.Dp = 0.dp, games: List<GameEntity> = emptyList(), tick: Int = 0) {
+    // The coverglow colours of every cover, one list per game with art; read off the UI thread, the stars are white until then.
+    val ctx = LocalContext.current
+    val palette by androidx.compose.runtime.produceState(emptyList<List<Color>>(), games, tick) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            games.mapNotNull { edgeColors(BoxArt.loadCleanSquare(ctx, it) ?: BoxArt.loadSquare(ctx, it) ?: BoxArt.load(ctx, it)) }
+        }
+    }
+    // which cover and which of its colours each star takes: picked once, so a star keeps its colour
+    val picks = remember { val r = java.util.Random(11); List(STAR_COUNT) { r.nextInt(Int.MAX_VALUE) to r.nextInt(Int.MAX_VALUE) } }
     val stars = remember {
         val r = java.util.Random(7)
-        List(110) { floatArrayOf(r.nextFloat(), r.nextFloat(), 0.5f + r.nextFloat() * 1.3f, r.nextInt(3).toFloat(), r.nextFloat() * 6.28f, r.nextInt(5).toFloat()) }
+        List(STAR_COUNT) { floatArrayOf(r.nextFloat(), r.nextFloat(), 0.5f + r.nextFloat() * 1.3f, r.nextInt(3).toFloat(), r.nextFloat() * 6.28f, r.nextInt(5).toFloat()) }
     }
     val tw by androidx.compose.animation.core.rememberInfiniteTransition(label = "stars").animateFloat(0f, 6.2832f,
         androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(6000, easing = androidx.compose.animation.core.LinearEasing)), label = "tw")
@@ -804,11 +690,18 @@ private fun SpaceBackdrop(scroll: androidx.compose.foundation.ScrollState, extra
         val w = size.width; val h = size.height
         val sx = scroll.value.toFloat()
         val speeds = floatArrayOf(0.03f, 0.07f, 0.13f)      // how far each star layer follows the scroll (halved)
-        stars.forEach { s ->
+        val midY = (h + extraTop.toPx()) / 2f; val halfY = h - midY   // the middle of the visible screen (the canvas reaches extraTop above it)
+        stars.forEachIndexed { i, s ->
             val layer = s[3].toInt()
             val x = (((s[0] * w - sx * speeds[layer]) % w) + w) % w
             val a = (0.45f + 0.55f * (0.5f + 0.5f * kotlin.math.sin(tw * (1 + layer) + s[4]))) * (0.5f + 0.25f * layer)
-            drawCircle(Color.White.copy(alpha = a.coerceIn(0f, 1f)), s[2] * (0.6f + 0.3f * layer) * density, androidx.compose.ui.geometry.Offset(x, s[1] * h))
+            val y = s[1] * h
+            // full brightness across the middle, dimming toward the top and bottom only (not the sides)
+            val edge = ((kotlin.math.abs(y - midY) / halfY - STAR_FADE_FROM) / (STAR_FADE_TO - STAR_FADE_FROM)).coerceIn(0f, 1f)
+            val fade = 1f - edge * edge * (3f - 2f * edge)
+            val cover = if (i % 2 == 0 || palette.isEmpty()) null else palette[picks[i].first % palette.size]   // half of them stay white
+            val colour = cover?.let { it[picks[i].second % it.size] } ?: Color.White
+            drawCircle(colour.copy(alpha = a.coerceIn(0f, 1f) * fade), s[2] * (0.6f + 0.3f * layer) * density, androidx.compose.ui.geometry.Offset(x, y))
         }
     }
 }
@@ -817,7 +710,7 @@ private fun SpaceBackdrop(scroll: androidx.compose.foundation.ScrollState, extra
 private var lastTimelineGame: Long? = null
 
 @Composable
-private fun TimelineView(showArt: Boolean, specs: List<TimelineSpec>, games: List<GameEntity>, tick: Int, tileFocus: HashMap<Long, FocusRequester>, focusedTitle: String?, depth: Boolean, onFocused: (GameEntity) -> Unit, onOpen: (GameEntity) -> Unit) {
+private fun TimelineView(specs: List<TimelineSpec>, games: List<GameEntity>, tick: Int, tileFocus: HashMap<Long, FocusRequester>, onFocused: (GameEntity) -> Unit, onOpen: (GameEntity) -> Unit) {
     val ctx = LocalContext.current
     // All the timelines are on one screen, one below the other (the first spec on top). Every place gets a global index; [Place.sec] is the timeline it belongs to.
     val places = remember(specs) { specs.flatMapIndexed { si, sp -> sp.nodes.map { TimelinePlace(it, si) } } }
@@ -845,20 +738,26 @@ private fun TimelineView(showArt: Boolean, specs: List<TimelineSpec>, games: Lis
             if (runCatching { tileFocus[g.id]?.requestFocus() }.getOrNull() == true) return@LaunchedEffect
         }
     }
-    val tilt = if (!LocalDepthIdleOnly.current) rememberTilt() else remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }     // the depth effect: the sensor runs only while it is on
+    val tilt = remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }     // the covers never move with the device: the accelerometer is not read
     var selected by remember { mutableStateOf(found.indexOfFirst { l -> lastTimelineGame != null && l.any { it.id == lastTimelineGame } }.coerceAtLeast(0)) }      // the focused place (index into places); starts on the game that was selected before
+    // The selection moves only when Nebulos itself moves it. Android hands the focus to the leftmost cover on the screen when the home screen comes back
+    // from a game, which used to select a game two places to the left: such focus is sent back to the selected cover (and the camera is centred again).
+    val wanted = remember { intArrayOf(-1) }
+    var recentre by remember { mutableStateOf(0) }
+    fun focusPlace(i: Int) { wanted[0] = i; runCatching { tileFocus[found[i][0].id]?.requestFocus() } }
     var grown by remember { mutableStateOf(-1) }     // the place shown at the selected size: set once the camera has centred it     // false until a tile takes focus: until then every tile shows at the unselected size, so the selected one grows (with its art zoom) when it is focused
     val scroll = rememberScrollState()
     val firstScroll = remember { booleanArrayOf(true) }
     val density = androidx.compose.ui.platform.LocalDensity.current
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
-        val tile = minOf(maxWidth / 5.2f, (maxHeight - 74.dp) / 4.1f) * 1.32f
+        val nearTile = minOf(maxWidth / 5.2f, (maxHeight - 74.dp) / 4.1f) * 1.32f      // a cover's size before the camera's distance
+        val tile = nearTile * CAMERA_ZOOM
         val vgap = -tile * 0.4f      // negative: the top and bottom lines sit 0.6 of a tile from the middle one, closer than a tile (the games are spread along the line instead)
         val sidePad = (maxWidth - tile) / 2f          // room on both ends so even the first and last game can sit in the middle of the screen
-        val stripW = tile * (places.maxOf { it.node.col } * 1.375f + 2f)
+        val stripW = tile * (places.maxOf { it.node.col } * COL_STEP + 2f)
         val contentW = sidePad * 2 + stripW
-        val secStep = maxOf(tile * 2.15f, (maxHeight + tile) / 2f + 8.dp)       // from one timeline's middle line to the next one's: far enough that the next middle line stays off the screen
-        fun xOf(col: Float) = sidePad + tile * (col * 1.375f)
+        val secStep = maxOf(nearTile * 2.15f, (maxHeight + nearTile) / 2f + 8.dp) * 1.5f * CAMERA_ZOOM       // from one timeline's middle line to the next one's: far enough that the next middle line stays off the screen
+        fun xOf(col: Float) = sidePad + tile * (col * COL_STEP)
         fun yOf(sec: Int, row: Int) = secStep * sec.toFloat() + (tile + vgap) * row.toFloat()
         // The focused game is kept in the middle of the screen sideways. Up and down it stays put (the middle line is already centred); only when a game on the top or
         // bottom branch grows (it gets 50 % bigger) is the strip nudged just far enough that the game is not cut off.
@@ -871,10 +770,17 @@ private fun TimelineView(showArt: Boolean, specs: List<TimelineSpec>, games: Lis
             firstScroll[0] = false
             grown = selected
         }
+        LaunchedEffect(recentre) {
+            if (recentre == 0) return@LaunchedEffect
+            kotlinx.coroutines.delay(60)      // after the scroll that the stray focus itself asked for
+            val target = (xOf(places[selected].node.col) + tile / 2f - maxWidth / 2f).let { with(density) { it.roundToPx() } }.coerceIn(0, scroll.maxValue)
+            scroll.scrollTo(target)
+            grown = selected
+        }
         // The whole strip slides up or down so the selected game is always in the middle of the screen (the middle line is already there).
         val shiftTarget = maxHeight / 2f - (yOf(places[selected].sec, places[selected].node.row) + tile / 2f)
         val shift by androidx.compose.animation.core.animateDpAsState(shiftTarget, androidx.compose.animation.core.tween(200), label = "shift")
-        SpaceBackdrop(scroll, 64.dp)      // reaches up behind the HUD bar, which has no background of its own
+        SpaceBackdrop(scroll, 64.dp, games, tick)      // reaches up behind the HUD bar, which has no background of its own
         // Moving between places: left / right go to the previous / next game in time within the current timeline, whichever line it is on (every place has its own column, so the columns are the
         // order). Up / down go to the timeline above / below (the nearest game by column); on a stack they flip it first and leave it only past its first / last game. Places with no game are skipped.
         fun hop(down: Boolean): Boolean {
@@ -882,7 +788,7 @@ private fun TimelineView(showArt: Boolean, specs: List<TimelineSpec>, games: Lis
             val sec = cur.sec + if (down) 1 else -1
             val to = places.indices.filter { places[it].sec == sec && found[it].isNotEmpty() }
                 .minWithOrNull(compareBy({ kotlin.math.abs(places[it].node.col - cur.node.col) }, { places[it].node.col })) ?: return false
-            runCatching { tileFocus[found[to][0].id]?.requestFocus() }
+            focusPlace(to)
             return true
         }
         fun neighbour(key: Key): Int? {
@@ -900,10 +806,10 @@ private fun TimelineView(showArt: Boolean, specs: List<TimelineSpec>, games: Lis
             if ((up || down) && found[selected].size > 1) return@onPreviewKeyEvent false      // a stack's own handler flips it, or calls hop() at its ends
             if (up || down) { if (e.type == KeyEventType.KeyDown) hop(down); return@onPreviewKeyEvent true }
             val to = neighbour(e.key)
-            if (e.type == KeyEventType.KeyDown && to != null) runCatching { tileFocus[found[to][0].id]?.requestFocus() }
+            if (e.type == KeyEventType.KeyDown && to != null) focusPlace(to)
             true
         }
-        Box(Modifier.fillMaxSize().then(nav).horizontalScroll(scroll)) {
+        Box(Modifier.fillMaxSize().then(nav).edgeShade(tile * 1.5f).horizontalScroll(scroll)) {
             Box(Modifier.width(contentW).fillMaxHeight().offset(y = shift)) {
                 androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
                     val stroke = 4.dp.toPx()
@@ -915,7 +821,7 @@ private fun TimelineView(showArt: Boolean, specs: List<TimelineSpec>, games: Lis
                             val x0 = (xOf(from.col) + tile).toPx(); val y0 = (yOf(pf.sec, from.row) + tile / 2f).toPx()
                             val x2 = xOf(to.col).toPx(); val y2 = (yOf(pt.sec, to.row) + tile / 2f).toPx()
                             val pts = if (from.row == to.row) listOf(androidx.compose.ui.geometry.Offset(x0, y0), androidx.compose.ui.geometry.Offset(x2, y2))
-                            else listOf(androidx.compose.ui.geometry.Offset(x0, y0), androidx.compose.ui.geometry.Offset(minOf(x0 + (tile * 0.375f).toPx(), x2), y2), androidx.compose.ui.geometry.Offset(x2, y2))
+                            else listOf(androidx.compose.ui.geometry.Offset(x0, y0), androidx.compose.ui.geometry.Offset(minOf(x0 + (tile * (COL_STEP - 1f)).toPx(), x2), y2), androidx.compose.ui.geometry.Offset(x2, y2))
                             val lens = pts.zipWithNext { a, b -> (b - a).getDistance() }
                             var left = lens.sum() * p
                             for (k in lens.indices) {
@@ -934,23 +840,25 @@ private fun TimelineView(showArt: Boolean, specs: List<TimelineSpec>, games: Lis
                     val sc by androidx.compose.animation.core.animateFloatAsState(if (i == grown) 1.5f else 1f, androidx.compose.animation.core.tween(170), label = "grow")
                     Box(Modifier.offset(xOf(n.col), yOf(pl.sec, n.row)).size(tile).zIndex(if (isSel) 5f else 0f).graphicsLayer { scaleX = sc; scaleY = sc }) {
                         if (here.isEmpty()) {
-                            val shape = RoundedCornerShape(6.dp)
+                            val shape = RoundedCornerShape(COVER_RADIUS)
                             Box(Modifier.fillMaxSize().clip(shape).background(Color(0xFF15151A)).border(androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF2A2A31)), shape))
                         } else {
                             var shown by remember(here) { mutableStateOf(here.indexOfFirst { it.id == lastTimelineGame }.coerceAtLeast(0)) }
                             val g = here[shown]
-                            fun artOf(x: GameEntity) = if (!showArt) null else BoxArt.loadCleanSquare(ctx, x) ?: BoxArt.loadSquare(ctx, x) ?: BoxArt.load(ctx, x)
-                            // The focused game glows like magical healing energy: a soft white glow that breathes, with small flecks of colour drifting up through it
+                            fun artOf(x: GameEntity) = BoxArt.loadCleanSquare(ctx, x) ?: BoxArt.loadSquare(ctx, x) ?: BoxArt.load(ctx, x)
+                            // The focused game glows like magical healing energy: a steady soft glow, with small flecks of colour drifting up through it
                             val art = remember(g.id, tick) { artOf(g) }
-                            // The halo belongs to the selected game from the moment of the key press (it rides along while the camera moves and the tile grows); the one left behind fades out quickly.
-                            val halo by androidx.compose.animation.core.animateFloatAsState(if (isSel) 1f else 0f, androidx.compose.animation.core.tween(if (isSel) 0 else 120), label = "halo")
+                            // The highlighted game counts as selected (its colours are the coverglow) before it has taken the focus.
+                            if (isSel) LaunchedEffect(g.id) { onFocused(g) }
+                            // The halo (glow and rays) comes and goes with the tile's growing and shrinking: from nothing to full over the same time.
+                            val halo by androidx.compose.animation.core.animateFloatAsState(if (isSel && i == grown) 1f else 0f, androidx.compose.animation.core.tween(170), label = "halo")
                             val haloColors = remember(art) { edgeColors(art) }
                             if (halo > 0.01f) HealingGlow(halo, haloColors)
                             // A stack: the next game peeks out behind the front one, two dots show which of them is in front; up / down flips
                             if (here.size > 1) {
                                 val back = here[(shown + 1) % here.size]
                                 val backArt = remember(back.id, tick) { artOf(back) }
-                                if (backArt != null) Image(backArt, null, Modifier.fillMaxSize().offset(10.dp, (-10).dp).clip(RoundedCornerShape(6.dp)).graphicsLayer { alpha = 0.55f }, contentScale = ContentScale.Fit)
+                                if (backArt != null) Image(backArt, null, Modifier.fillMaxSize().offset(10.dp, (-10).dp).clip(RoundedCornerShape(COVER_RADIUS)).graphicsLayer { alpha = 0.55f }, contentScale = ContentScale.Fit)
                             }
                             val flip = Modifier.onPreviewKeyEvent { e ->
                                 if (here.size > 1 && (e.key == Key.DirectionUp || e.key == Key.DirectionDown)) {
@@ -961,10 +869,11 @@ private fun TimelineView(showArt: Boolean, specs: List<TimelineSpec>, games: Lis
                                     true
                                 } else false
                             }
-                            val layers = if (depth) remember(g.id, tick) { BoxArt.loadDepth(ctx, g) } else null
-                            CoverTile(g, art, flip.focusRequester(tileFocus.getOrPut(here[0].id) { FocusRequester() }), { selected = i; lastTimelineGame = g.id; onFocused(g) }, { onOpen(g) }, layers, tilt, focusBorder = false, big = i == grown)
-                            // some of the flecks drift in front of the cover too, so it looks surrounded by them
-                            if (halo > 0.01f) HealingGlow(halo, haloColors, front = true)
+                            val layers = remember(g.id, tick) { BoxArt.loadDepth(ctx, g) }      // the layered, zoomed covers
+                            CoverTile(g, art, flip.focusRequester(tileFocus.getOrPut(here[0].id) { FocusRequester() }), {
+                                if (i == selected || i == wanted[0]) { wanted[0] = -1; selected = i; lastTimelineGame = g.id; onFocused(g) }
+                                else { focusPlace(selected); wanted[0] = -1; recentre++ }
+                            }, { wanted[0] = -1; selected = i; lastTimelineGame = g.id; onOpen(g) }, layers, tilt, focusBorder = false, big = i == grown)
                             if (here.size > 1) Column(Modifier.align(Alignment.CenterEnd).padding(end = 5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 here.indices.forEach { d -> Box(Modifier.size(7.dp).clip(androidx.compose.foundation.shape.CircleShape).background(if (d == shown) Color.White else Color.White.copy(alpha = 0.35f))) }
                             }
@@ -979,51 +888,6 @@ private fun TimelineView(showArt: Boolean, specs: List<TimelineSpec>, games: Lis
 private const val DEPTH_BACK_SCALE = 1.50f     // the art layer is drawn this much larger than its tile (25 % spare edge on each side)
 private const val DEPTH_BACK_SHIFT = 0.15f     // how far the art layer slides at full tilt, as a fraction of the tile (must stay under the 25 % spare edge)
 
-/**
- * The Nova's tilt for the Depth view, as an offset in -1..1 on each axis (right/down edge lowered = positive), read from the accelerometer (the gravity sensor lags) and turned to the screen's own
- * axes. It is smoothed, and the neutral position follows the way the Nova is held (slowly), so the covers settle back to rest when the angle stops changing. The sensor is
- * registered only while this screen is shown and the app is in front.
- */
-@Composable
-private fun rememberTilt(): State<androidx.compose.ui.geometry.Offset> {
-    val ctx = LocalContext.current
-    val tilt = remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
-    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    DisposableEffect(owner) {
-        val sm = ctx.getSystemService(android.hardware.SensorManager::class.java)
-        val sensor = sm?.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER) ?: sm?.getDefaultSensor(android.hardware.Sensor.TYPE_GRAVITY)
-        var sx = 0f; var sy = 0f; var bx = 0f; var by = 0f; var first = true; var lastT = 0L
-        val listener = object : android.hardware.SensorEventListener {
-            override fun onSensorChanged(e: android.hardware.SensorEvent) {
-                val gx = e.values[0]; val gy = e.values[1]
-                // device axes -> screen axes for the current rotation
-                val rot = (ctx.getSystemService(android.view.WindowManager::class.java)?.defaultDisplay?.rotation) ?: 0
-                val (x, y) = when (rot) { android.view.Surface.ROTATION_90 -> -gy to gx; android.view.Surface.ROTATION_180 -> -gx to -gy; android.view.Surface.ROTATION_270 -> gy to -gx; else -> gx to gy }
-                // Smoothing by time, not by sample (the sensor runs at a few hundred Hz): a small change is smoothed hard (that is the twitch), a quick change gets through almost at once.
-                val t = e.timestamp
-                val dt = if (first) 0f else ((t - lastT) / 1e9f).coerceIn(0f, 0.1f)
-                lastT = t
-                if (first) { sx = x; sy = y; bx = x; by = y; first = false }
-                fun gain(delta: Float): Float { val tau = 0.10f - 0.085f * (kotlin.math.abs(delta) / 0.7f).coerceIn(0f, 1f); return 1f - kotlin.math.exp(-dt / tau) }
-                sx += (x - sx) * gain(x - sx); sy += (y - sy) * gain(y - sy)
-                val drift = 1f - kotlin.math.exp(-dt / 3f)                // the neutral drifts to the way the Nova is held (about 3 s)
-                bx += (sx - bx) * drift; by += (sy - by) * drift
-                val full = 2.5f                                          // about 15 degrees from neutral = full tilt (components are in m/s2)
-                tilt.value = androidx.compose.ui.geometry.Offset(((sx - bx) / full).coerceIn(-1f, 1f), ((sy - by) / full).coerceIn(-1f, 1f))
-            }
-            override fun onAccuracyChanged(s: android.hardware.Sensor?, a: Int) {}
-        }
-        fun start() { first = true; if (sensor != null) sm.registerListener(listener, sensor, android.hardware.SensorManager.SENSOR_DELAY_FASTEST) }
-        fun stop() { sm?.unregisterListener(listener); tilt.value = androidx.compose.ui.geometry.Offset.Zero }
-        val ob = androidx.lifecycle.LifecycleEventObserver { _, e ->
-            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) start() else if (e == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) stop()
-        }
-        owner.lifecycle.addObserver(ob)
-        if (owner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) start()
-        onDispose { owner.lifecycle.removeObserver(ob); stop() }
-    }
-    return tilt
-}
 
 /** True in the Depth effect's "unselected" mode: the selected (focused) game shows its normal static card, the others float. */
 private val LocalDepthIdleOnly = androidx.compose.runtime.staticCompositionLocalOf { false }
@@ -1031,17 +895,16 @@ private val LocalDepthIdleOnly = androidx.compose.runtime.staticCompositionLocal
 /** The covers on screen by game id, filled by [CoverTile]: the START / RESUME buttons are placed over the opened one. */
 private val LocalTileCoords = androidx.compose.runtime.staticCompositionLocalOf<HashMap<Long, LayoutCoordinates>?> { null }
 
-/** One cover of the Art grid (a square). Controller focus shows as an orange border; A / tap opens the game's launch sheet. No art: the game's name on the tile. */
+/** One cover (a square). Controller focus shows as the cover glow; A / tap opens the game's launch sheet. No art: the game's name on the tile. */
 @Composable
 private fun CoverTile(g: GameEntity, art: ImageBitmap?, modifier: Modifier, onFocused: () -> Unit, onOpen: () -> Unit, layers: Pair<ImageBitmap, ImageBitmap>? = null, tilt: State<androidx.compose.ui.geometry.Offset>? = null, focusBorder: Boolean = true, big: Boolean? = null) {
     val src = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val focused by src.collectIsFocusedAsState()
     LaunchedEffect(focused) { if (focused) onFocused() }
-    val shape = RoundedCornerShape(6.dp)
+    val shape = RoundedCornerShape(COVER_RADIUS)
     val tileCoords = LocalTileCoords.current
     Box(
-        modifier.onGloballyPositioned { tileCoords?.put(g.id, it) }.fillMaxWidth().aspectRatio(1f).clip(shape).background(Color(0xFF212121))
-            .border(androidx.compose.foundation.BorderStroke(if (focused && focusBorder) 3.dp else 1.dp, if (focused && focusBorder) Color(0xFFFF6B4A) else Color(0xFF2A2A31)), shape)
+        modifier.onGloballyPositioned { tileCoords?.put(g.id, it) }.fillMaxWidth().aspectRatio(1f).coverGlow(focused && focusBorder, radius = COVER_RADIUS).clip(shape).background(if (art == null && layers == null) Color(0xFF212121) else Color.Transparent)     // no dark plate under art: it showed as a line at the edge
             .onPreviewKeyEvent { e -> if (e.key == Key.ButtonA) { if (e.type == KeyEventType.KeyUp) onOpen(); true } else false }
             .clickable(interactionSource = src, indication = null, onClick = onOpen),
         contentAlignment = Alignment.Center,
@@ -1112,10 +975,37 @@ private fun SettingsTab(vm: MainViewModel, pickSave: () -> Unit) {
     val apps = remember { launchableApps(ctx) }   // re-read each time Settings opens
     var owner by remember { mutableStateOf(com.noryan.nebulos.system.Kiosk.isOwner(ctx)) }   // kiosk mode hides Android's own settings, so some are here
     val row = Modifier.heightIn(min = SettingRowHeight)     // every row is as tall as a switch row, so they are evenly spaced
+    // Updates: Accreator leaves the newer app on the device. Opening Settings asks about it every time; the version number checks on demand.
+    var prompt by remember { mutableStateOf<UpdatePrompt?>(null) }
+    LaunchedEffect(Unit) { com.noryan.nebulos.system.SelfUpdate.pending(ctx)?.let { prompt = UpdatePrompt(it) } }
+    val versionFocus = remember { FocusRequester() }
+    var askedByTap by remember { mutableStateOf(false) }
+    // The D-pad's top and bottom: Settings opens with the focus on an unseen spot above the first row, so the first Down lands on it (Brightness);
+    // Down from the version number at the bottom goes round to it again.
+    val top = remember { FocusRequester() }
+    var atTop by remember { mutableStateOf(false) }
+    var onFirst by remember { mutableStateOf(false) }
+    var atBottom by remember { mutableStateOf(false) }
+    val list = androidx.compose.foundation.lazy.rememberLazyListState()
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    LaunchedEffect(Unit) { kotlinx.coroutines.delay(80); if (prompt == null) runCatching { top.requestFocus() } }
     // A plain list: each setting's name on the left, its value on the right. A row that is open folds its options down under it, indented.
-    Column(Modifier.fillMaxSize()) {
-    LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(vertical = 8.dp)) {
-        item { if (owner) BrightnessRow() }
+    Box(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().onPreviewKeyEvent { e ->
+        when {
+            e.key == Key.DirectionDown && atBottom -> {
+                if (e.type == KeyEventType.KeyDown) scope.launch { list.scrollToItem(0); runCatching { top.requestFocus() }; focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Down) }
+                true
+            }
+            e.key == Key.DirectionUp && (onFirst || atTop) -> true   // nothing above the first row
+            else -> false
+        }
+    }) {
+    Box(Modifier.fillMaxWidth().height(1.dp).focusRequester(top).onFocusChanged { atTop = it.isFocused }.focusable())
+    LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(vertical = 2.dp)) {
+        item { if (owner) Box(Modifier.onFocusChanged { onFirst = it.hasFocus }) { BrightnessRow() } }
+        item { if (owner) RefreshRateRow() }
         item {
             if (!com.noryan.nebulos.system.Kiosk.inLockTask(ctx)) Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) { AppIconRow(apps) { launchApp(ctx, it) } }
         }
@@ -1124,20 +1014,11 @@ private fun SettingsTab(vm: MainViewModel, pickSave: () -> Unit) {
             SegmentedRow("MENU SOUNDS", listOf("OFF", "ON"), if (sounds) 1 else 0) { sounds = it == 1; com.noryan.nebulos.system.Sfx.setEnabled(ctx, sounds) }
         }
         item {
-            val tl by vm.timelineView.collectAsStateWithLifecycle()
-            SegmentedRow("TIMELINE VIEW", listOf("OFF", "ON"), if (tl) 1 else 0) { vm.setTimelineView(it == 1) }
-        }
-        item {
-            val art by vm.showArt.collectAsStateWithLifecycle()
-            SegmentedRow("ART", listOf("OFF", "ON"), if (art) 1 else 0) { vm.setShowArt(it == 1) }
-        }
-        item {
             val isHome by rememberIsHomeApp()
             // (Android decides the home app: either choice opens its home-app screen, where it is changed)
             SegmentedRow("NEBULOS SET AS HOME LAUNCHER", listOf("OFF", "ON"), if (isHome) 1 else 0) { if ((it == 1) != isHome) openHomeAppSettings(ctx) }
         }
         item { Column { KioskSettings { owner = com.noryan.nebulos.system.Kiosk.isOwner(ctx) } } }
-        item { if (owner) RefreshRateRow() }
         item {
             val saveName = if (saveWarning != null) "APP STORAGE (WARNING)" else saveInfo?.path?.let(::friendlyPath) ?: "NOT SET UP YET"
             SettingRow("SAVE DATA FOLDER", saveName, open == "save", { toggle("save") }, modifier = row) {
@@ -1151,11 +1032,64 @@ private fun SettingsTab(vm: MainViewModel, pickSave: () -> Unit) {
             }
         }
         if (saveWarning != null && open != "save") item { Note("WARNING: $saveWarning") }
-        item { UpdateSettings(open == "update", row) { toggle("update") } }
         item { if (owner) AndroidSettingsRow(row) }
     }
-    Text("Nebulos ${BuildConfig.VERSION_NAME} - GPLv3. Embedded emulator cores keep their own licenses.", Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+    VersionFooter(Modifier.focusRequester(versionFocus).onFocusChanged { atBottom = it.isFocused }) {
+        askedByTap = true
+        prompt = UpdatePrompt(com.noryan.nebulos.system.SelfUpdate.pending(ctx))
+    }
+    }
+    prompt?.let { p ->
+        UpdateDialog(p, onInstall = { prompt = p.copy(message = com.noryan.nebulos.system.SelfUpdate.install(ctx) ?: "INSTALLING ... NEBULOS RESTARTS WHEN DONE") }) {
+            prompt = null
+        }
+    }
+    }
+    LaunchedEffect(prompt == null) { if (prompt == null && askedByTap) { askedByTap = false; runCatching { versionFocus.requestFocus() } } }
+}
+
+/** What the update window shows: the newer app waiting (null = this is the newest), and what became of installing it. */
+private data class UpdatePrompt(val pending: com.noryan.nebulos.system.SelfUpdate.Pending?, val message: String? = null)
+
+/** The version under the settings; tapping it (or A) checks for an update. */
+@Composable
+private fun VersionFooter(modifier: Modifier, onCheck: () -> Unit) {
+    val src = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val focused by src.collectIsFocusedAsState()
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("Nebulos ${BuildConfig.VERSION_NAME}", modifier.coverGlow(focused, reach = 8.dp).clip(RoundedCornerShape(8.dp))
+            .clickable(interactionSource = src, indication = null, onClick = onCheck).padding(horizontal = 16.dp, vertical = 6.dp),
+            style = MaterialTheme.typography.labelMedium, color = if (focused) Color.White else MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("GPLv3. Embedded emulator cores keep their own licenses.", style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+    }
+}
+
+/** A window over Settings; the controller stays on its buttons until it is closed (B, Back or a tap outside). */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+@Composable
+private fun UpdateDialog(p: UpdatePrompt, onInstall: () -> Unit, onClose: () -> Unit) {
+    val focus = remember { FocusRequester() }
+    val input = androidx.compose.ui.platform.LocalInputModeManager.current
+    val offer = p.pending != null && p.message == null
+    BackHandler { onClose() }
+    LaunchedEffect(offer) { kotlinx.coroutines.delay(80); runCatching { input.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard); focus.requestFocus() } }
+    val shape = RoundedCornerShape(12.dp)
+    Box(Modifier.fillMaxSize().background(Color(0xCC000000)).pointerInput(Unit) { detectTapGestures { onClose() } }, contentAlignment = Alignment.Center) {
+        Column(Modifier.widthIn(max = 420.dp).fillMaxWidth(0.8f).clip(shape).background(Color.Black)
+            .border(androidx.compose.foundation.BorderStroke(2.dp, Color(0xFF2A2A31)), shape)
+            .focusProperties { exit = { FocusRequester.Cancel } }.focusGroup()
+            .pointerInput(Unit) { detectTapGestures { } }.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(if (p.pending != null) "UPDATE AVAILABLE" else "UP TO DATE", style = MaterialTheme.typography.titleMedium, color = Color.White)
+            Text(p.message ?: p.pending?.let { "Version ${it.versionName}, ${it.bytes / 1_000_000} MB. Updating restarts Nebulos; games, saves and settings stay." }
+                ?: "No newer version is on this device. Send one from Accreator.",
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+            if (offer) {
+                CoverButton("UPDATE", Modifier.focusRequester(focus), onInstall)
+                CoverButton("LATER", Modifier, onClose)
+            } else CoverButton("OK", Modifier.focusRequester(focus), onClose)
+        }
     }
 }
 
@@ -1174,7 +1108,7 @@ internal fun SettingRow(label: String, value: String?, expanded: Boolean, onTogg
 
 private class LaunchableApp(val label: String, val component: android.content.ComponentName, val icon: android.graphics.drawable.Drawable)
 
-/** The device's apps as a row of icons (scrolls sideways); controller focus shows as an orange border. */
+/** The device's apps as a row of icons (scrolls sideways); controller focus shows as the cover glow. */
 @Composable
 private fun AppIconRow(apps: List<LaunchableApp>, onLaunch: (LaunchableApp) -> Unit) {
     if (apps.isEmpty()) return
@@ -1185,7 +1119,7 @@ private fun AppIconRow(apps: List<LaunchableApp>, onLaunch: (LaunchableApp) -> U
             val focused by src.collectIsFocusedAsState()
             val bitmap = remember(a) { a.icon.toBitmap(128, 128).asImageBitmap() }
             Image(bitmap, a.label, Modifier.size(56.dp).clip(shape)
-                .border(androidx.compose.foundation.BorderStroke(if (focused) 3.dp else 2.dp, if (focused) androidx.compose.ui.graphics.Color(0xFFFF6B4A) else androidx.compose.ui.graphics.Color(0xFF2A2A31)), shape)
+                .border(androidx.compose.foundation.BorderStroke(2.dp, if (focused) Color.Transparent else androidx.compose.ui.graphics.Color(0xFF2A2A31)), shape)
                 .clickable(interactionSource = src, indication = null) { onLaunch(a) }.padding(4.dp))
         }
     }
@@ -1232,39 +1166,4 @@ internal fun friendlyPath(path: String): String {
     }
     if (parts.firstOrNull() == "sdcard") return parts.drop(1).joinToString("/").ifEmpty { "Internal Storage" }
     return parts.joinToString("/").ifEmpty { "/" }
-}
-
-
-/** The Art view's collection tabs across the top; nothing (and no height) when there are none. */
-@Composable
-private fun TopTabs(vm: MainViewModel) {
-    val tabs by vm.artTabs.collectAsStateWithLifecycle()
-    val sel by vm.artSel.collectAsStateWithLifecycle()
-    if (tabs.isEmpty()) return
-    Row(Modifier.fillMaxWidth().zIndex(1f).padding(16.dp)) {
-        HudTabs(tabs, sel ?: tabs.firstOrNull()?.first, com.noryan.nebulos.ui.theme.Silkscreen, Modifier.weight(1f)) { vm.artSel.value = it }
-    }
-}
-
-/** The Art view's collection tabs in the HUD bar: "L1 [ZELDA] METROID ... R1"; the selected one is white and boxed, the rest dim; the strip scrolls to keep it in view. One collection still shows. */
-@Composable
-private fun HudTabs(tabs: List<Pair<String, String>>, sel: String?, font: androidx.compose.ui.text.font.FontFamily, modifier: Modifier, onPick: (String) -> Unit) {
-    if (tabs.isEmpty()) { Spacer(modifier); return }
-    val scroll = rememberScrollState()
-    val pos = remember { HashMap<String, Pair<Int, Int>>() }     // key -> (left, width) in the strip
-    var viewW by remember { mutableStateOf(0) }
-    LaunchedEffect(sel, viewW, tabs) { pos[sel]?.let { (l, w) -> scroll.animateScrollTo((l + w / 2 - viewW / 2).coerceAtLeast(0)) } }
-    val dim = Color(0xFF8A8D9C)
-    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-        Row(Modifier.weight(1f, fill = false).onSizeChanged { viewW = it.width }.horizontalScroll(scroll).padding(horizontal = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            tabs.forEach { (key, label) ->
-                val on = key == sel
-                Text(label, Modifier.onGloballyPositioned { pos[key] = it.positionInParent().x.toInt() to it.size.width }
-                    .border(androidx.compose.foundation.BorderStroke(if (on) 1.dp else 0.dp, Color.White), RoundedCornerShape(2.dp))
-                    .focusProperties { canFocus = false }.clickable { onPick(key) }.padding(horizontal = 8.dp, vertical = 3.dp),   // touch only: the shoulder buttons are the controller's way
-                    
-                    style = MaterialTheme.typography.labelMedium.copy(fontFamily = font, letterSpacing = 1.sp), color = if (on) Color.White else dim, maxLines = 1, softWrap = false)
-            }
-        }
-    }
 }
