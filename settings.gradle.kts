@@ -1,7 +1,7 @@
 pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
 dependencyResolutionManagement { repositories { google(); mavenCentral() } }
 rootProject.name = "Nebulos"
-include(":app", ":nebulos-api")
+include(":app", ":nebulos-api", ":shared")
 
 // -Pnebulos.cores=azahar (or azahar,ph ...) includes only those cores; without it every core is included. Needed when only some of the
 // sibling *-src checkouts exist. app/build.gradle.kts reads the same property to link the matching modules.
@@ -183,8 +183,6 @@ if (want("msr")) include(":recomp-common", ":core-msr")
 // nebulos-local, never pushed). No game data in them; read from the user's ROM at run time.
 if (want("mzm")) include(":recomp-common", ":core-mzm")
 if (want("mfusion")) include(":recomp-common", ":core-mfusion")
-// :core-fsw (GBA, Four Swords): Pedestal (../pedestal-src, local, never published; the library holds code recompiled from the ROM). Library built on the Mac.
-if (want("fsw")) include(":recomp-common", ":core-fsw")
 
 // :core-nsmbu (Switch, New Super Mario Bros. U Deluxe, 32-bit): the port in ../nsmbud-research/trial32 (local, never published: the shared Switch runtime
 // built for armv7); no game code in it. Its 32-bit program is built outside Gradle first (trial32/build.sh). See core-nsmbu/README-nsmbu.md.
@@ -252,3 +250,8 @@ if (want("longshot")) include(":recomp-common", ":core-longshot")
 
 // :core-tww (GameCube, The Wind Waker USA): the zeldaret/tww decompilation as a native port (./ww-src). Build first: ww-src/build_android.sh (strips into ww-src/nebulos-jniLibs).
 if (want("tww")) include(":recomp-common", ":core-tww")
+
+// (The old per-game handheld cores core-gb, tmc, emerald, ruby, firered, mzm, mfusion and oracles are no longer linked into the app or registered since 2026-12-21; the modules stay in the tree until the user has tested core-gba.)
+// :core-gba (Game Boy / Game Boy Color / Game Boy Advance, every game): mGBA from ../mgba-src (a plain clone of github.com/mgba-emu/mgba) behind gbacore/nb_gba.c.
+// The game file is read at run time; nothing is staged. Built by CMake from the module. See docs/ios-duo-plan.md.
+if (want("gba") && file("../mgba-src").isDirectory) include(":core-gba")
